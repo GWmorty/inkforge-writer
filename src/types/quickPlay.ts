@@ -21,6 +21,17 @@ export type QuickPlayMoodId =
 
 export type QuickPlayLengthId = 'short' | 'standard' | 'long';
 
+export type QuickPlayInspirationMode = 'market_sample' | 'pure_ai';
+
+export interface QuickPlayInspirationRef {
+  title: string;
+  platform: string;
+  genre: string;
+  tags: string;
+  intro: string;
+  sourceKind: 'local_library' | 'live_board';
+}
+
 export interface QuickPlayGenreOption {
   id: QuickPlayGenreId;
   label: string;
@@ -72,6 +83,7 @@ export interface QuickPlayBook {
   hiddenArc: string;
   narrativeVoice: string;
   seedHint?: string;
+  inspirationRef?: QuickPlayInspirationRef;
   nextChapterPlan?: string;
   nextChapterPlanForNo?: number;
   chapters: QuickPlayChapter[];

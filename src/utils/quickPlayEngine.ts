@@ -5,14 +5,253 @@ import {
   type QuickPlayBook,
   type QuickPlayChapter,
   type QuickPlayGenreId,
+  type QuickPlayInspirationRef,
   type QuickPlayLengthId,
   type QuickPlayMoodId,
 } from '../types/quickPlay';
 import { countTextWords, type ProjectData } from '../types/models';
+import type { Book, Study, Summary } from '../types/research';
 import { runAiStreamOnce } from './streamRunner';
 
 const STORAGE_KEY = 'inkforge.quickplay.books.v1';
+const BOARD_CACHE_KEY = 'inkforge.quickplay.boardCache.v1';
+const BOARD_CACHE_TTL_MS = 12 * 60 * 60 * 1000;
 const MAX_SAVED_BOOKS = 30;
+
+interface CachedBoardEntry {
+  fetchedAt: number;
+  items: QuickPlayInspirationRef[];
+}
+
+const GENRE_MATCH_KEYWORDS: Record<Exclude<QuickPlayGenreId, 'random'>, string[]> = {
+  xuanhuan: ['玄幻', '奇幻', '高武', '诡秘', '异世', '魔幻', '血脉', '神祇', '西幻'],
+  xianxia: ['仙侠', '修真', '修仙', '洪荒', '剑修', '凡人', '长生', '道', '宗门', '灵根'],
+  scifi: ['科幻', '星际', '赛博', '末世', '废土', '机甲', '时空', '未来', '进化', 'AI', '时间'],
+  urban: ['都市', '异能', '高武', '职场', '商战', '系统', '神医', '娱乐', '神豪', '日常'],
+  suspense: ['悬疑', '推理', '惊悚', '诡异', '灵异', '怪谈', '刑侦', '民俗', '探案', '恐怖'],
+  romance_modern: ['现言', '现代言情', '豪门', '甜宠', '都市情缘', '青春', '婚恋', '职场', '破镜', '言情'],
+  romance_ancient: ['古言', '古代言情', '古风', '宫斗', '宅斗', '种田', '重生', '世情', '穿书', '权谋'],
+  history: ['历史', '架空', '朝堂', '争霸', '科举', '三国', '明朝', '唐朝', '宋朝', '权谋', '军事'],
+  infinite: ['无限', '游戏', '副本', '求生', '网游', '卡牌', '第四天灾', '领主', '逃杀'],
+  light_novel: ['轻小说', '脑洞', '同人', '吐槽', '反套路', '二次元', '学院', '日常', '治愈', '沙雕'],
+  serious_lit: ['现实', '时代', '乡土', '文学', '纪实', '群像', '家族', '人生', '社会', '人性'],
+};
+
+const GENRE_BOARD_KEYS: Record<QuickPlayGenreId, string[]> = {
+  random: [
+    '起点 · 畅销榜',
+    '起点 · 月票榜',
+    '起点 · 新书榜',
+    '番茄 · 男频阅读榜（西方奇幻）',
+    '番茄 · 女频阅读榜（古风世情）',
+    '七猫 · 排行页',
+    '晋江 · 收入金榜',
+    '刺猬猫 · 排行页',
+  ],
+  xuanhuan: ['起点 · 畅销榜', '起点 · 月票榜', '番茄 · 男频阅读榜（西方奇幻）'],
+  xianxia: ['起点 · 月票榜', '起点 · 畅销榜', '起点 · 新书榜'],
+  scifi: ['起点 · 畅销榜', '起点 · 新书榜', '七猫 · 排行页'],
+  urban: ['起点 · 畅销榜', '七猫 · 排行页', '起点 · 新书榜'],
+  suspense: ['起点 · 新书榜', '七猫 · 排行页', '起点 · 畅销榜'],
+  romance_modern: ['晋江 · 收入金榜', '晋江 · 月榜', '七猫 · 排行页'],
+  romance_ancient: ['番茄 · 女频阅读榜（古风世情）', '番茄 · 女频新书榜（古风世情）', '晋江 · 收入金榜'],
+  history: ['起点 · 月票榜', '起点 · 畅销榜', '起点 · 新书榜'],
+  infinite: ['起点 · 新书榜', '刺猬猫 · 排行页', '起点 · 畅销榜'],
+  light_novel: ['刺猬猫 · 排行页', '起点 · 新书榜', '七猫 · 排行页'],
+  serious_lit: ['起点 · 畅销榜', '晋江 · 收入金榜'],
+};
+
+function readBoardCache(): Record<string, CachedBoardEntry> {
+  try {
+    const raw = localStorage.getItem(BOARD_CACHE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, CachedBoardEntry>;
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeBoardCache(cache: Record<string, CachedBoardEntry>): void {
+  try {
+    localStorage.setItem(BOARD_CACHE_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+function toInspirationRef(
+  book: Book,
+  sourceKind: QuickPlayInspirationRef['sourceKind']
+): QuickPlayInspirationRef | null {
+  const title = String(book?.title ?? '').replace(/[《》]/g, '').trim();
+  if (!title) return null;
+  return {
+    title,
+    platform: String(book?.platform ?? '').trim() || '公开榜单',
+    genre: String(book?.genre ?? '').trim(),
+    tags: String(book?.tags ?? '').trim(),
+    intro: String(book?.intro ?? '').replace(/\s+/g, ' ').trim().slice(0, 260),
+    sourceKind,
+  };
+}
+
+function filterByGenre(
+  pool: QuickPlayInspirationRef[],
+  genreId: QuickPlayGenreId
+): QuickPlayInspirationRef[] {
+  if (genreId === 'random') return pool;
+  const keywords = GENRE_MATCH_KEYWORDS[genreId];
+  return pool.filter((item) => {
+    const hay = `${item.genre} ${item.tags} ${item.title} ${item.intro}`;
+    return keywords.some((kw) => hay.includes(kw));
+  });
+}
+
+function pickRandomOne<T>(items: T[]): T | null {
+  if (items.length === 0) return null;
+  return items[Math.floor(Math.random() * items.length)] ?? null;
+}
+
+export interface PickInspirationOptions {
+  genreId: QuickPlayGenreId;
+  excludeTitles?: string[];
+  signal?: AbortSignal;
+}
+
+export async function pickQuickPlayInspiration(
+  options: PickInspirationOptions
+): Promise<QuickPlayInspirationRef | null> {
+  const excludeSet = new Set(
+    (options.excludeTitles ?? []).map((t) => t.trim()).filter(Boolean)
+  );
+  const dedupe = (items: QuickPlayInspirationRef[]) => {
+    const seen = new Set<string>();
+    const out: QuickPlayInspirationRef[] = [];
+    for (const item of items) {
+      if (!item.title || excludeSet.has(item.title) || seen.has(item.title)) continue;
+      seen.add(item.title);
+      out.push(item);
+    }
+    return out;
+  };
+
+  try {
+    const now = Date.now();
+    const cache = readBoardCache();
+    const localPool: QuickPlayInspirationRef[] = [];
+
+    // 1. Fresh cached board items (within 12 hours)
+    for (const entry of Object.values(cache)) {
+      if (entry && now - entry.fetchedAt < BOARD_CACHE_TTL_MS && Array.isArray(entry.items)) {
+        localPool.push(...entry.items);
+      }
+    }
+
+    // 2. Local research library (up to 6 most recent records, lightweight metadata only)
+    if (window.inkforge?.research) {
+      try {
+        const summaries = (await window.inkforge.research('list')) as Summary[];
+        if (options.signal?.aborted) return null;
+        const recent = Array.isArray(summaries) ? summaries.slice(0, 6) : [];
+        for (const rec of recent) {
+          if (options.signal?.aborted) return null;
+          try {
+            const study = (await window.inkforge.research('load', rec.id)) as Study;
+            if (Array.isArray(study?.books) && study.books.length > 0) {
+              for (const b of study.books.slice(0, 20)) {
+                const ref = toInspirationRef(b, 'local_library');
+                if (ref) localPool.push(ref);
+              }
+            } else if (study?.name) {
+              const introSource = (study.source || study.brief || study.report || '')
+                .replace(/\s+/g, ' ')
+                .trim()
+                .slice(0, 240);
+              if (introSource.length >= 20) {
+                localPool.push({
+                  title: study.name.replace(/[《》]/g, '').trim(),
+                  platform: '本地选材库',
+                  genre: study.mode || '',
+                  tags: '',
+                  intro: introSource,
+                  sourceKind: 'local_library',
+                });
+              }
+            }
+          } catch {
+            // Skip unreadable record
+          }
+        }
+      } catch {
+        // Research library unavailable, continue to live board fallback
+      }
+    }
+
+    const cleanedLocal = dedupe(localPool);
+    const localMatched = filterByGenre(cleanedLocal, options.genreId);
+    if (localMatched.length > 0) {
+      return pickRandomOne(localMatched);
+    }
+
+    // 3. Collect 1 live public board if local pool has no match for this genre
+    if (window.inkforge?.research && !options.signal?.aborted) {
+      const boardKeys = GENRE_BOARD_KEYS[options.genreId] ?? GENRE_BOARD_KEYS.random;
+      const chosenKey = pickRandomOne(boardKeys);
+      if (chosenKey) {
+        const cached = cache[chosenKey];
+        let liveItems: QuickPlayInspirationRef[] = [];
+        if (cached && now - cached.fetchedAt < BOARD_CACHE_TTL_MS && Array.isArray(cached.items)) {
+          liveItems = cached.items;
+        } else {
+          try {
+            const rows = (await window.inkforge.research('collect', chosenKey)) as Book[];
+            if (options.signal?.aborted) return null;
+            liveItems = (Array.isArray(rows) ? rows : [])
+              .map((b) => toInspirationRef(b, 'live_board'))
+              .filter((x): x is QuickPlayInspirationRef => x !== null)
+              .slice(0, 40);
+            if (liveItems.length > 0) {
+              cache[chosenKey] = { fetchedAt: now, items: liveItems };
+              writeBoardCache(cache);
+            }
+          } catch {
+            // Network/board failure: silently fall back
+          }
+        }
+
+        const cleanedLive = dedupe(liveItems);
+        const liveMatched = filterByGenre(cleanedLive, options.genreId);
+        if (liveMatched.length > 0) {
+          return pickRandomOne(liveMatched);
+        }
+        // For serious literature, don't force unrelated web-novel爽文 samples
+        if (options.genreId !== 'serious_lit' && cleanedLive.length > 0) {
+          return pickRandomOne(cleanedLive);
+        }
+      }
+    }
+
+    // Fallback for non-serious genres if any local item exists
+    if (options.genreId !== 'serious_lit' && cleanedLocal.length > 0) {
+      return pickRandomOne(cleanedLocal);
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function formatInspirationPromptBlock(ref: QuickPlayInspirationRef): string {
+  const meta = [ref.platform, ref.genre, ref.tags].filter(Boolean).join(' · ');
+  const introText = ref.intro ? ref.intro.slice(0, 240) : '（无简介，仅参考书名与题材方向）';
+  return [
+    '【轻量市场灵感参考】',
+    `参考作品方向：${meta || '热门网文'}`,
+    `参考看点/简介：${introText}`,
+    '硬性要求：仅借鉴其抓人的核心看点结构、读者期待与开局节奏；书名、主角姓名、人物关系、世界观与具体事件必须 100% 全新原创，严禁照搬原书人物与情节。',
+  ].join('\n');
+}
 
 const TERMINAL_PUNCT_RE = /[。！？!?…—」』”’》）】\]）]$/;
 const TRAILING_OPEN_RE = /[，、：:,;；“‘「『（(\-]$/;
@@ -108,6 +347,7 @@ export interface CreateQuickPlayBookOptions {
   mood: QuickPlayMoodId;
   lengthId: QuickPlayLengthId;
   seedHint?: string;
+  inspirationRef?: QuickPlayInspirationRef;
 }
 
 export function createPendingQuickPlayBook(
@@ -140,6 +380,7 @@ export function createPendingQuickPlayBook(
     hiddenArc: '',
     narrativeVoice: concreteGenre.styleGuide,
     seedHint: options.seedHint?.trim() || undefined,
+    inspirationRef: options.inspirationRef,
     chapters: [],
     createdAt: now,
     updatedAt: now,
@@ -211,8 +452,11 @@ export async function planQuickPlayOpening(options: {
     `【随机灵感编号】#${diversitySeed}`,
     `【分类】${book.genreLabel} · ${book.subGenre}｜【风味】${book.mood}`,
     `【品类气质】${genreOpt.styleGuide}`,
+    book.inspirationRef ? formatInspirationPromptBlock(book.inspirationRef) : '',
     book.seedHint ? `【读者脑洞彩蛋】${book.seedHint}` : '【读者脑洞】无，请自由发挥新鲜开局',
-  ].join('\n');
+  ]
+    .filter(Boolean)
+    .join('\n\n');
 
   const res = await runAiStreamOnce({
     profileId: options.profileId,
@@ -540,6 +784,9 @@ export async function streamQuickPlayFirstChapter(
     book.worldSetting ? `【主角与背景】${book.worldSetting}` : '',
     book.hiddenArc ? `【后续主线参考（本章不必写完）】${book.hiddenArc}` : '',
     hasPrePlan ? `【本章已定剧情要点】\n${options.chapterPlan!.trim()}` : '',
+    !hasPrePlan && book.inspirationRef
+      ? formatInspirationPromptBlock(book.inspirationRef)
+      : '',
     book.seedHint ? `【读者自选脑洞彩蛋】${book.seedHint}` : '',
     `请直接开始创作第一章正文（约 ${lengthOpt.targetWords} 字）：`,
   ].filter(Boolean);

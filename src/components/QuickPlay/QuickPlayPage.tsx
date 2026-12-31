@@ -32,6 +32,7 @@ import {
   QUICK_PLAY_PLOT_TWISTS,
   type QuickPlayBook,
   type QuickPlayGenreId,
+  type QuickPlayInspirationMode,
   type QuickPlayLengthId,
   type QuickPlayMoodId,
 } from '../../types/quickPlay';
@@ -39,6 +40,7 @@ import {
   createPendingQuickPlayBook,
   formatQuickPlayBookAsTxt,
   loadQuickPlayBooks,
+  pickQuickPlayInspiration,
   planQuickPlayNextChapter,
   planQuickPlayOpening,
   saveQuickPlayBooks,
@@ -86,6 +88,8 @@ export function QuickPlayPage({
   const [selectedGenre, setSelectedGenre] = useState<QuickPlayGenreId>('random');
   const [selectedMood, setSelectedMood] = useState<QuickPlayMoodId>('爽快上头');
   const [selectedLength, setSelectedLength] = useState<QuickPlayLengthId>('standard');
+  const [inspirationMode, setInspirationMode] =
+    useState<QuickPlayInspirationMode>('market_sample');
   const [seedHint, setSeedHint] = useState('');
 
   // Reader & generation state
@@ -272,6 +276,36 @@ export function QuickPlayPage({
     setReasoningChars(0);
 
     try {
+      // Stage 0: Lightweight market-sample inspiration (never blocks or fails the roll)
+      if (inspirationMode === 'market_sample') {
+        setStageHint('正在随机抽取一本热门作品作为灵感参考…');
+        const excludeTitles = books
+          .slice(0, 10)
+          .map((b) => b.inspirationRef?.title ?? '')
+          .filter(Boolean);
+        const sampledRef = await pickQuickPlayInspiration({
+          genreId: selectedGenre,
+          excludeTitles,
+          signal: ac.signal,
+        });
+        if (ac.signal.aborted) {
+          updateBooks((prev) => prev.filter((b) => b.id !== workingBook.id));
+          setActiveBookId(null);
+          setLobbyMode(true);
+          onShowToast('已取消生成');
+          return;
+        }
+        if (sampledRef) {
+          workingBook = { ...workingBook, inspirationRef: sampledRef };
+          updateBooks((prev) =>
+            prev.map((b) => (b.id === workingBook.id ? workingBook : b))
+          );
+          setStageHint(`已借势《${sampledRef.title}》看点灵感，正在原创构思…`);
+        } else {
+          setStageHint('未抽到匹配榜单样本，已切换纯 AI 原创构思…');
+        }
+      }
+
       // Stage 1: Lightweight plain-text planning (silently falls back if unavailable)
       let chapter1Plan: string | undefined;
       try {
@@ -945,6 +979,32 @@ export function QuickPlayPage({
                         ))}
                       </div>
                     </div>
+
+                    <div className="quickplay-option-group">
+                      <span className="quickplay-option-label">灵感来源</span>
+                      <div className="quickplay-pills">
+                        <button
+                          type="button"
+                          className={`quickplay-pill ${
+                            inspirationMode === 'market_sample' ? 'active' : ''
+                          }`}
+                          title="从本地选材库或公开榜单随机抽 1 本参考其题材看点与简介（无需拆三章），100% 全新原创开书"
+                          onClick={() => setInspirationMode('market_sample')}
+                        >
+                          抽一本热书做灵感
+                        </button>
+                        <button
+                          type="button"
+                          className={`quickplay-pill ${
+                            inspirationMode === 'pure_ai' ? 'active' : ''
+                          }`}
+                          title="不参考外部书目，完全由 AI 自由构思"
+                          onClick={() => setInspirationMode('pure_ai')}
+                        >
+                          纯 AI 自由脑洞
+                        </button>
+                      </div>
+                    </div>
                   </section>
 
                   <section className="quickplay-section">
@@ -1005,6 +1065,15 @@ export function QuickPlayPage({
                           初始脑洞：{activeBook.seedHint}
                         </p>
                       )}
+                      {activeBook.inspirationRef && (
+                        <p className="quickplay-info-muted">
+                          灵感参考：《{activeBook.inspirationRef.title}》（
+                          {[activeBook.inspirationRef.platform, activeBook.inspirationRef.genre]
+                            .filter(Boolean)
+                            .join(' · ')}
+                          ）{activeBook.inspirationRef.intro ? `：${activeBook.inspirationRef.intro}` : ''}
+                        </p>
+                      )}
                       {activeBook.narrativeVoice && (
                         <p className="quickplay-info-muted">
                           文风指引：{activeBook.narrativeVoice}
@@ -1050,6 +1119,14 @@ export function QuickPlayPage({
                       {activeBook.subGenre}
                     </span>
                     <span className="quickplay-badge-sub">{activeBook.mood}</span>
+                    {activeBook.inspirationRef && (
+                      <span
+                        className="quickplay-badge-sub"
+                        title="仅借鉴该作品的核心看点结构与开局节奏，书名、人物与情节均全新原创"
+                      >
+                        灵感源自：《{activeBook.inspirationRef.title}》（仅借看点与节奏 · 全新原创）
+                      </span>
+                    )}
                   </div>
                   <h1 className="quickplay-book-title">
                     《
