@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Dices,
   Download,
   Feather,
   FilePlus2,
@@ -55,6 +56,7 @@ import {
 } from './components/ChapterBeats/ChapterBeatsPanel';
 import { ExportDialog } from './components/ExportDialog';
 import { ProjectDialog, type WizardDraftBannerInfo } from './components/ProjectDialog';
+import { QuickPlayPage } from './components/QuickPlay/QuickPlayPage';
 import {
   SettingsCenterDialog,
   type SettingsCenterTab,
@@ -68,6 +70,7 @@ import { TrashDialog } from './components/TrashDialog';
 import { WorldMemoryHub } from './components/WorldMemoryHub';
 import { getProviderPreset, type AiSettings } from './types/ai';
 import type { BookBible, StoryFact, WizardDraftState } from './types/bookCreation';
+import type { QuickPlayBook } from './types/quickPlay';
 import type { AppInfo } from './types/electron';
 import {
   createDefaultPromptPresets,
@@ -112,7 +115,9 @@ import {
   loadWizardDraft,
   syncBookBibleToProject,
 } from './utils/briefBuilder';
+import { applyQuickPlayBookToProject } from './utils/quickPlayEngine';
 
+type AppView = 'editor' | 'quick_play';
 type ThemeMode = 'dark' | 'light' | 'sepia';
 type FontStyle = 'serif' | 'sans';
 type RightTab = 'ai' | 'beats' | 'outline_hub' | 'world_hub';
@@ -163,6 +168,7 @@ export default function App() {
   );
   const [showLeft, setShowLeft] = useState(true);
   const [showRight, setShowRight] = useState(true);
+  const [appView, setAppView] = useState<AppView>('editor');
   const [rightTab, setRightTab] = useState<RightTab>('ai');
   const [showChapterNotes, setShowChapterNotes] = useState(false);
   const [snapshotDialogOpen, setSnapshotDialogOpen] = useState(false);
@@ -532,6 +538,29 @@ export default function App() {
     setLastSavedAt(created.updatedAt);
     setRightTab(created.kind === 'fanfic' ? 'outline_hub' : 'ai');
     showToast(`已创建新作品：${created.title}`);
+  };
+
+  const handlePromoteQuickPlayBook = async (book: QuickPlayBook): Promise<string | null> => {
+    if (!window.inkforge) return null;
+    await flushPendingSave();
+    const created = await window.inkforge.createProject({
+      title: book.title,
+      kind: 'novel',
+      description: book.synopsis,
+    });
+    const populated = applyQuickPlayBookToProject(created, book);
+    await window.inkforge.saveProject(populated);
+    const list = await window.inkforge.listProjects();
+    setProjects(list);
+    setProject(populated);
+    latestProjectRef.current = populated;
+    dirtyRef.current = false;
+    setSaveState('saved');
+    setLastSavedAt(populated.updatedAt);
+    setRightTab('ai');
+    setAppView('editor');
+    showToast(`已将《${book.title}》转为正式作品并打开，可继续深度创作`);
+    return populated.id;
   };
 
   const handleDeleteProject = async (id: string) => {
@@ -1702,34 +1731,63 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
-          <button
-            type="button"
-            className={`icon-btn ${showLeft ? 'active' : ''}`}
-            onClick={() => setShowLeft((v) => !v)}
-            title="切换左侧目录栏"
-            aria-label="切换左侧目录栏"
-          >
-            <PanelLeft size={16} />
-          </button>
+          {appView === 'editor' && (
+            <button
+              type="button"
+              className={`icon-btn ${showLeft ? 'active' : ''}`}
+              onClick={() => setShowLeft((v) => !v)}
+              title="切换左侧目录栏"
+              aria-label="切换左侧目录栏"
+            >
+              <PanelLeft size={16} />
+            </button>
+          )}
 
           <div className="brand">
             <Feather size={17} />
             <span className="brand-name">墨枢</span>
           </div>
 
-          <button
-            type="button"
-            className="project-switcher-btn"
-            onClick={() => setProjectDialogOpen(true)}
-            title="切换或新建作品"
-          >
-            <span className={`kind-badge kind-${project.kind}`}>
-              <KindBadgeIcon kind={project.kind} />
-              {PROJECT_KIND_LABELS[project.kind]}
-            </span>
-            <span className="project-switcher-title">{project.title}</span>
-            <ChevronDown size={14} />
-          </button>
+          <div className="topbar-mode-switch" role="tablist" aria-label="主界面模式切换">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={appView === 'editor'}
+              className={`topbar-mode-btn ${appView === 'editor' ? 'active' : ''}`}
+              onClick={() => setAppView('editor')}
+              title="返回正式写作台"
+            >
+              <BookOpen size={13} />
+              <span>写作台</span>
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={appView === 'quick_play'}
+              className={`topbar-mode-btn ${appView === 'quick_play' ? 'active' : ''}`}
+              onClick={() => setAppView('quick_play')}
+              title="趣味盲盒模式：选个类型一键随机生成小说并无限续看"
+            >
+              <Dices size={13} />
+              <span>耍一本</span>
+            </button>
+          </div>
+
+          {appView === 'editor' && (
+            <button
+              type="button"
+              className="project-switcher-btn"
+              onClick={() => setProjectDialogOpen(true)}
+              title="切换或新建作品"
+            >
+              <span className={`kind-badge kind-${project.kind}`}>
+                <KindBadgeIcon kind={project.kind} />
+                {PROJECT_KIND_LABELS[project.kind]}
+              </span>
+              <span className="project-switcher-title">{project.title}</span>
+              <ChevronDown size={14} />
+            </button>
+          )}
 
           {runningBgJobs.length > 0 && (
             <button
@@ -1758,76 +1816,80 @@ export default function App() {
         </div>
 
         <div className="topbar-right">
-          <div className="file-menu-wrap" ref={fileMenuRef}>
-            <button
-              type="button"
-              className={`toolbar-btn ${fileMenuOpen ? 'active' : ''}`}
-              onClick={() => setFileMenuOpen((v) => !v)}
-              aria-haspopup="menu"
-              aria-expanded={fileMenuOpen}
-              title="导入、导出与本地数据目录"
-              aria-label="文件菜单"
-            >
-              <FolderOpen size={14} />
-              <span>文件</span>
-              <ChevronDown size={12} className="file-menu-caret" />
-            </button>
+          {appView === 'editor' && (
+            <>
+              <div className="file-menu-wrap" ref={fileMenuRef}>
+                <button
+                  type="button"
+                  className={`toolbar-btn ${fileMenuOpen ? 'active' : ''}`}
+                  onClick={() => setFileMenuOpen((v) => !v)}
+                  aria-haspopup="menu"
+                  aria-expanded={fileMenuOpen}
+                  title="导入、导出与本地数据目录"
+                  aria-label="文件菜单"
+                >
+                  <FolderOpen size={14} />
+                  <span>文件</span>
+                  <ChevronDown size={12} className="file-menu-caret" />
+                </button>
 
-            {fileMenuOpen && (
-              <div className="topbar-popover-menu" role="menu">
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="popover-menu-item"
-                  onClick={() => {
-                    setFileMenuOpen(false);
-                    void handleImportAsChapter();
-                  }}
-                >
-                  <FileUp size={14} />
-                  <span>导入文稿（.txt / .md）</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="popover-menu-item"
-                  onClick={() => {
-                    setFileMenuOpen(false);
-                    setExportDialogOpen(true);
-                  }}
-                >
-                  <Download size={14} />
-                  <span>导出文稿（本章 / 全书）</span>
-                </button>
-                <div className="popover-menu-sep" />
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="popover-menu-item"
-                  onClick={() => {
-                    setFileMenuOpen(false);
-                    void window.inkforge?.openDataDir();
-                  }}
-                >
-                  <HardDrive size={14} />
-                  <span>打开本地数据目录</span>
-                </button>
+                {fileMenuOpen && (
+                  <div className="topbar-popover-menu" role="menu">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="popover-menu-item"
+                      onClick={() => {
+                        setFileMenuOpen(false);
+                        void handleImportAsChapter();
+                      }}
+                    >
+                      <FileUp size={14} />
+                      <span>导入文稿（.txt / .md）</span>
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="popover-menu-item"
+                      onClick={() => {
+                        setFileMenuOpen(false);
+                        setExportDialogOpen(true);
+                      }}
+                    >
+                      <Download size={14} />
+                      <span>导出文稿（本章 / 全书）</span>
+                    </button>
+                    <div className="popover-menu-sep" />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="popover-menu-item"
+                      onClick={() => {
+                        setFileMenuOpen(false);
+                        void window.inkforge?.openDataDir();
+                      }}
+                    >
+                      <HardDrive size={14} />
+                      <span>打开本地数据目录</span>
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
 
-          <button
-            type="button"
-            className="toolbar-btn topbar-snapshot-btn"
-            onClick={() => setSnapshotDialogOpen(true)}
-            title="管理章节历史快照（Ctrl+Shift+S 快捷存档）"
-            aria-label="章节历史快照"
-          >
-            <History size={14} />
-            <span>快照</span>
-          </button>
+              <button
+                type="button"
+                className="toolbar-btn topbar-snapshot-btn"
+                onClick={() => setSnapshotDialogOpen(true)}
+                title="管理章节历史快照（Ctrl+Shift+S 快捷存档）"
+                aria-label="章节历史快照"
+              >
+                <History size={14} />
+                <span>快照</span>
+              </button>
 
-          <span className="topbar-sep" aria-hidden="true" />
+              <span className="topbar-sep" aria-hidden="true" />
+            </>
+          )}
 
           <button
             type="button"
@@ -1855,29 +1917,51 @@ export default function App() {
             <Settings size={15} />
           </button>
 
-          <button
-            type="button"
-            className={`icon-btn topbar-view-btn ${isFocusMode ? 'active' : ''}`}
-            onClick={toggleFocusMode}
-            title={isFocusMode ? '退出专注模式 (Ctrl+\\)' : '专注码字模式 (Ctrl+\\)'}
-            aria-label={isFocusMode ? '退出专注模式' : '专注码字模式'}
-          >
-            {isFocusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-          </button>
+          {appView === 'editor' && (
+            <>
+              <button
+                type="button"
+                className={`icon-btn topbar-view-btn ${isFocusMode ? 'active' : ''}`}
+                onClick={toggleFocusMode}
+                title={isFocusMode ? '退出专注模式 (Ctrl+\\)' : '专注码字模式 (Ctrl+\\)'}
+                aria-label={isFocusMode ? '退出专注模式' : '专注码字模式'}
+              >
+                {isFocusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+              </button>
 
-          <button
-            type="button"
-            className={`icon-btn topbar-view-btn ${showRight ? 'active' : ''}`}
-            onClick={() => setShowRight((v) => !v)}
-            title="切换右侧助手栏"
-            aria-label="切换右侧助手栏"
-          >
-            <PanelRight size={16} />
-          </button>
+              <button
+                type="button"
+                className={`icon-btn topbar-view-btn ${showRight ? 'active' : ''}`}
+                onClick={() => setShowRight((v) => !v)}
+                title="切换右侧助手栏"
+                aria-label="切换右侧助手栏"
+              >
+                <PanelRight size={16} />
+              </button>
+            </>
+          )}
         </div>
       </header>
 
-      <div className="workspace">
+      {appView === 'quick_play' && (
+        <QuickPlayPage
+          aiSettings={aiSettings}
+          aiNeedsKey={activeAiNeedsKey}
+          fontSize={fontSize}
+          fontStyle={fontStyle}
+          onCycleFontSize={cycleFontSize}
+          onToggleFontStyle={() => setFontStyle((s) => (s === 'serif' ? 'sans' : 'serif'))}
+          onOpenModelSettings={() => openSettingsCenter('models')}
+          onPromoteToProject={handlePromoteQuickPlayBook}
+          onBackToEditor={() => setAppView('editor')}
+          onShowToast={showToast}
+        />
+      )}
+
+      <div
+        className="workspace"
+        style={appView === 'editor' ? undefined : { display: 'none' }}
+      >
         {showLeft && (
           <aside className="sidebar sidebar-left" aria-label="目录导航">
             <div className="sidebar-header">
@@ -2528,7 +2612,10 @@ export default function App() {
         </aside>
       </div>
 
-      <footer className="statusbar">
+      <footer
+        className="statusbar"
+        style={appView === 'editor' ? undefined : { display: 'none' }}
+      >
         <div className="statusbar-left">
           <span>
             本章 {activeWordStats.total.toLocaleString()} 字
