@@ -42,6 +42,7 @@ import { WizardStep3Bible, type BibleAdjustScope } from './WizardStep3Bible';
 import { WizardStep4Confirm } from './WizardStep4Confirm';
 
 interface BookWizardModalProps {
+  initialIdea?: Partial<WizardDraftState>;
   open: boolean;
   resumeDraft: boolean;
   aiSettings: AiSettings;
@@ -126,6 +127,7 @@ function normalizeInitialChapters(
 }
 
 export function BookWizardModal({
+  initialIdea,
   open,
   resumeDraft,
   aiSettings,
@@ -152,8 +154,8 @@ export function BookWizardModal({
         return;
       }
     }
-    setDraft(createEmptyWizardDraft());
-  }, [open, resumeDraft]);
+    setDraft({ ...createEmptyWizardDraft(), ...initialIdea });
+  }, [open, resumeDraft, initialIdea]);
 
   const updateDraft = (patch: Partial<WizardDraftState>) => {
     setDraft((prev) => {

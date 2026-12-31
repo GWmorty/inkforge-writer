@@ -20,7 +20,7 @@ import {
   Trash2,
   Undo2,
 } from 'lucide-react';
-import { getProviderPreset, type AiSettings } from '../types/ai';
+import { getProviderPreset, type AiSettings, type ChatMessage, type DeslopReport } from '../types/ai';
 import { countTextWords, type Chapter, type OutlineBeat, type ProjectData } from '../types/models';
 import {
   WRITING_ACTION_LABELS,
@@ -28,8 +28,7 @@ import {
   type WritingActionKind,
 } from '../types/prompts';
 import {
-  analyzeAiFlavor,
-  buildHumanizePolishMessages,
+  buildDeslopParagraphPolishMessages,
   resolveStyleGuard,
 } from '../utils/antiAiStyle';
 import {
@@ -42,6 +41,13 @@ import {
   type ContinueProgressionMode,
 } from '../utils/promptBuilder';
 import { runAiStreamOnce } from '../utils/streamRunner';
+import {
+  checkDeslopText,
+  deslopLevelFromReport,
+  deslopRuleLabel,
+  deslopSeverityLabel,
+  normalizeDeslopText,
+} from '../utils/deslopClient';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
 
 export interface EditorSelection {
@@ -121,6 +127,43 @@ function stitchSeamlessTail(base: string, tail: string): string {
   return `${left}${right}`;
 }
 
+function buildEmptyOutputError(
+  finishReason?: string,
+  reasoningLen = 0,
+  maxTokens?: number
+): string {
+  if (finishReason === 'length' && reasoningLen > 0) {
+    return `模型思考过程已耗尽本次输出额度（思考 ${reasoningLen.toLocaleString()} 字、正文 0 字${maxTokens ? `，maxTokens=${maxTokens}` : ''}）。请在「模型配置」中调大 maxTokens、切换非深度思考模型，或降低单次目标字数后重试。`;
+  }
+  return '模型返回了空正文，请重试或切换其他模型。';
+}
+
+function normalizeNewlines(text: string): string {
+  return text.replace(/\r\n/g, '\n');
+}
+
+function isLikelyReasoningModel(model?: string): boolean {
+  if (!model) return false;
+  return /reasoner|r1|thinking|flash|qwq|\bo1\b|\bo3\b|\bo4\b/i.test(model);
+}
+
+function withConciseThinkingHint(
+  messages: ChatMessage[],
+  strong = false
+): ChatMessage[] {
+  const hint = strong
+    ? '\n\n【重要】上一次生成因思考过长未能输出正文。本次请将思考严格控制在 300 字以内，立刻直接输出正文。'
+    : '\n\n（请保持构思简明扼要，不要在思考中预先写出整章草稿，尽快直接输出完整正文。）';
+  const next = [...messages];
+  for (let i = next.length - 1; i >= 0; i -= 1) {
+    if (next[i].role === 'user') {
+      next[i] = { ...next[i], content: `${next[i].content}${hint}` };
+      return next;
+    }
+  }
+  return next;
+}
+
 function findNextOutlineBeat(
   outline: OutlineBeat[],
   currentBeat: OutlineBeat | null | undefined
@@ -192,6 +235,9 @@ export function AiStreamPanel({
   const [includeRag, setIncludeRag] = useState(true);
   const [includeAntiAi, setIncludeAntiAi] = useState(() => resolveStyleGuard(project).enabled);
   const [prePolishDraft, setPrePolishDraft] = useState<string | null>(null);
+  const [deslopReport, setDeslopReport] = useState<DeslopReport | null>(null);
+  const [deslopScanning, setDeslopScanning] = useState(false);
+  const [humanizeSummary, setHumanizeSummary] = useState<string | null>(null);
   const [showPromptPreview, setShowPromptPreview] = useState(false);
 
   const [streaming, setStreaming] = useState(false);
@@ -206,6 +252,7 @@ export function AiStreamPanel({
   const [draftChapterTitle, setDraftChapterTitle] = useState<string>('');
 
   const abortRef = useRef<AbortController | null>(null);
+  const outputTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const handledTriggerRef = useRef<number>(0);
 
   const activeProfile =
@@ -324,9 +371,13 @@ export function AiStreamPanel({
   ]);
 
   const computeStageMaxTokens = (words: number): number => {
-    const configured = activeProfile?.maxTokens ?? 2048;
-    // Always lift above the 2048 default ceiling so chapters don't get cut off at 500-900 words!
-    return Math.min(8192, Math.max(configured, Math.round(words * 2.4), 4096));
+    const configured = activeProfile?.maxTokens ?? 4096;
+    if (isLikelyReasoningModel(activeProfile?.model)) {
+      return Math.min(32768, Math.max(configured, Math.round(words * 4), 16384));
+    }
+    return configured > 8192
+      ? Math.min(32768, configured)
+      : Math.min(8192, Math.max(configured, Math.round(words * 2.5), 4096));
   };
 
   const runGeneration = async (override?: {
@@ -376,10 +427,85 @@ export function AiStreamPanel({
       setOutput('');
       setReasoning('');
       setPrePolishDraft(null);
+      setHumanizeSummary(null);
     }
 
     try {
       const nextBeat = findNextOutlineBeat(project.outline, useBeat);
+      const isReasoningModel = isLikelyReasoningModel(activeProfile?.model);
+
+      const runWritingStreamWithRetry = async (params: {
+        messages: ChatMessage[];
+        temperature?: number;
+        maxTokens: number;
+        thinkingLabel: string;
+        onContentChunk: (content: string) => void;
+      }): Promise<{
+        content: string;
+        reasoningLen: number;
+        finishReason?: string;
+        aborted: boolean;
+        usedMaxTokens: number;
+      }> => {
+        const executeAttempt = async (attemptMsgs: ChatMessage[], maxTokens: number) => {
+          let buf = '';
+          let reasonLen = 0;
+          const res = await runAiStreamOnce({
+            profileId: activeProfile?.id,
+            messages: attemptMsgs,
+            temperature: params.temperature,
+            maxTokens,
+            signal: controller.signal,
+            onChunk: (_acc, delta, rDelta) => {
+              if (delta) {
+                buf += delta;
+                params.onContentChunk(normalizeNewlines(buf));
+              }
+              if (rDelta) {
+                reasonLen += rDelta.length;
+                setReasoning((prev) => prev + rDelta);
+                if (!buf) {
+                  setStageHint(
+                    `${params.thinkingLabel}（已思考 ${reasonLen.toLocaleString()} 字）…`
+                  );
+                }
+              }
+            },
+          });
+          return {
+            content: normalizeNewlines((res.content || buf).trim()),
+            reasoningLen: res.reasoning?.length || reasonLen,
+            finishReason: res.finishReason,
+            aborted: res.aborted,
+            usedMaxTokens: maxTokens,
+          };
+        };
+
+        const firstMsgs = isReasoningModel
+          ? withConciseThinkingHint(params.messages, false)
+          : params.messages;
+        const first = await executeAttempt(firstMsgs, params.maxTokens);
+
+        if (
+          !first.aborted &&
+          !first.content &&
+          first.finishReason === 'length' &&
+          first.reasoningLen > 0
+        ) {
+          const retryMaxTokens = Math.min(
+            32768,
+            Math.max(params.maxTokens * 2, 16384)
+          );
+          setStageHint('模型思考耗尽了额度，正在提高上限并简化思考自动重试…');
+          setReasoning('');
+          return executeAttempt(
+            withConciseThinkingHint(params.messages, true),
+            retryMaxTokens
+          );
+        }
+
+        return first;
+      };
 
       const repairCutOffIfNeeded = async (
         currentText: string,
@@ -452,24 +578,29 @@ export function AiStreamPanel({
           nextOutlineBeat: nextBeat,
         });
 
+        const extendMaxTokens = computeStageMaxTokens(extendWords);
         setStageHint(`正在同章接力续写（+约 ${extendWords} 字）…`);
-        let stageAcc = '';
-        const extRes = await runAiStreamOnce({
-          profileId: activeProfile?.id,
+        const extRes = await runWritingStreamWithRetry({
           messages,
           temperature: usePreset.temperature ?? activeProfile?.temperature,
-          maxTokens: computeStageMaxTokens(extendWords),
-          signal: controller.signal,
-          onChunk: (_acc, delta, rDelta) => {
-            if (delta) {
-              stageAcc += delta;
-              setOutput(`${baseDraft}\n\n${stageAcc}`);
-            }
-            if (rDelta) setReasoning((prev) => prev + rDelta);
+          maxTokens: extendMaxTokens,
+          thinkingLabel: '同章接力思考中',
+          onContentChunk: (chunkText) => {
+            setOutput(normalizeNewlines(`${baseDraft}\n\n${chunkText}`));
           },
         });
         if (!extRes.aborted) {
-          const combined = `${baseDraft}\n\n${(extRes.content || stageAcc).trim()}`.trim();
+          if (!extRes.content) {
+            setErrorMsg(
+              buildEmptyOutputError(
+                extRes.finishReason,
+                extRes.reasoningLen,
+                extRes.usedMaxTokens
+              )
+            );
+            return;
+          }
+          const combined = normalizeNewlines(`${baseDraft}\n\n${extRes.content}`).trim();
           await repairCutOffIfNeeded(combined, extRes.finishReason);
         }
         return;
@@ -485,6 +616,8 @@ export function AiStreamPanel({
         let stitched = '';
         let resolvedChapterNum = lastTargetChapterNum;
         let lastFinishReason: string | undefined;
+        let lastReasonLen = 0;
+        let lastStageMaxTokens = computeStageMaxTokens(perStageWords);
 
         for (let i = 0; i < stages.length; i++) {
           if (controller.signal.aborted) break;
@@ -531,28 +664,32 @@ export function AiStreamPanel({
             );
           }
 
-          let stageBuf = '';
-          const res = await runAiStreamOnce({
-            profileId: activeProfile?.id,
+          lastStageMaxTokens = computeStageMaxTokens(perStageWords);
+          const res = await runWritingStreamWithRetry({
             messages,
             temperature: usePreset.temperature ?? activeProfile?.temperature,
-            maxTokens: computeStageMaxTokens(perStageWords),
-            signal: controller.signal,
-            onChunk: (_acc, delta, rDelta) => {
-              if (delta) {
-                stageBuf += delta;
-                setOutput(stitched ? `${stitched}\n\n${stageBuf}` : stageBuf);
-              }
-              if (rDelta) setReasoning((prev) => prev + rDelta);
+            maxTokens: lastStageMaxTokens,
+            thinkingLabel: `${stage.label} · 思考中`,
+            onContentChunk: (chunkText) => {
+              setOutput(
+                normalizeNewlines(stitched ? `${stitched}\n\n${chunkText}` : chunkText)
+              );
             },
           });
 
           if (res.aborted) break;
           lastFinishReason = res.finishReason;
-          const finalPart = (res.content || stageBuf).trim();
+          lastReasonLen = res.reasoningLen;
+          lastStageMaxTokens = res.usedMaxTokens;
+          const finalPart = res.content;
           if (finalPart) {
             stitched = stitched ? `${stitched}\n\n${finalPart}` : finalPart;
             setOutput(stitched);
+          } else if (i === 0) {
+            setErrorMsg(
+              buildEmptyOutputError(lastFinishReason, lastReasonLen, lastStageMaxTokens)
+            );
+            break;
           }
         }
 
@@ -564,7 +701,11 @@ export function AiStreamPanel({
           );
           const { title, body } = extractGeneratedTitleAndBody(repaired, fallbackTitle);
           setDraftChapterTitle(sanitizeChapterTitle(title, resolvedChapterNum));
-          setOutput(body);
+          setOutput(normalizeNewlines(body));
+        } else if (!controller.signal.aborted && lastFinishReason === 'length') {
+          setErrorMsg(
+            buildEmptyOutputError(lastFinishReason, lastReasonLen, lastStageMaxTokens)
+          );
         }
         return;
       }
@@ -597,25 +738,21 @@ export function AiStreamPanel({
       setDraftChapterTitle(cleanFallbackTitle);
       setStageHint('正在流式生成…');
 
-      let singleBuf = '';
-      const res = await runAiStreamOnce({
-        profileId: activeProfile?.id,
+      const singleMaxTokens = computeStageMaxTokens(targetWords);
+      const res = await runWritingStreamWithRetry({
         messages,
         temperature: usePreset.temperature ?? activeProfile?.temperature,
-        maxTokens: computeStageMaxTokens(targetWords),
-        signal: controller.signal,
-        onChunk: (_acc, delta, rDelta) => {
-          if (delta) {
-            singleBuf += delta;
-            setOutput(singleBuf);
-          }
-          if (rDelta) setReasoning((prev) => prev + rDelta);
+        maxTokens: singleMaxTokens,
+        thinkingLabel: '模型思考中',
+        onContentChunk: (chunkText) => {
+          setOutput(chunkText);
         },
       });
 
-      if (!res.aborted && (res.content || singleBuf).trim()) {
+      const finalSingle = res.content;
+      if (!res.aborted && finalSingle) {
         const repaired = await repairCutOffIfNeeded(
-          res.content || singleBuf,
+          finalSingle,
           res.finishReason
         );
         if (useMode === 'next_chapter') {
@@ -624,8 +761,18 @@ export function AiStreamPanel({
             cleanFallbackTitle
           );
           setDraftChapterTitle(sanitizeChapterTitle(title, targetChapterNum));
-          setOutput(body);
+          setOutput(normalizeNewlines(body));
+        } else {
+          setOutput(normalizeNewlines(repaired));
         }
+      } else if (!res.aborted && !finalSingle) {
+        setErrorMsg(
+          buildEmptyOutputError(
+            res.finishReason,
+            res.reasoningLen,
+            res.usedMaxTokens
+          )
+        );
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -686,68 +833,283 @@ export function AiStreamPanel({
     abortRef.current?.abort();
   };
 
-  const styleGuard = useMemo(() => resolveStyleGuard(project), [project]);
+  const styleGuard = useMemo(
+    () => resolveStyleGuard(project),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [project.styleGuard]
+  );
 
-  const flavorReport = useMemo(() => {
-    if (streaming || !output.trim() || action === 'outline') return null;
-    return analyzeAiFlavor(output, styleGuard.bannedPhrases);
-  }, [streaming, output, action, styleGuard.bannedPhrases]);
+  const projectRef = useRef(project);
+  projectRef.current = project;
+
+  useEffect(() => {
+    if (streaming || !output.trim() || action === 'outline') {
+      setDeslopReport(null);
+      setDeslopScanning(false);
+      return;
+    }
+    let cancelled = false;
+    setDeslopScanning(true);
+    const timer = window.setTimeout(() => {
+      void checkDeslopText(output, projectRef.current, styleGuard)
+        .then((report) => {
+          if (cancelled) return;
+          setDeslopReport(report);
+          setDeslopScanning(false);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setDeslopReport(null);
+          setDeslopScanning(false);
+        });
+    }, 260);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [streaming, output, action, project.kind, styleGuard]);
+
+  const focusOutputRange = (start: number, end: number) => {
+    const el = outputTextareaRef.current;
+    if (!el) return;
+    const text = el.value;
+    const s = Math.max(0, Math.min(start, text.length));
+    const e = Math.max(s, Math.min(end, text.length));
+    el.focus();
+    el.setSelectionRange(s, e);
+    const before = text.slice(0, s);
+    const lineCount = before.split('\n').length - 1;
+    const cs = window.getComputedStyle(el);
+    const lineHeight = parseFloat(cs.lineHeight) || 24;
+    el.scrollTop = Math.max(0, lineCount * lineHeight - el.clientHeight / 3);
+  };
+
+  const paragraphHighlights = useMemo(() => {
+    if (!deslopReport) return [];
+    const rank: Record<string, number> = { blocking: 3, review_required: 2, advisory: 1 };
+    const map = new Map<
+      number,
+      {
+        index: number;
+        start: number;
+        end: number;
+        text: string;
+        severity: DeslopReport['findings'][number]['severity'];
+        labels: string[];
+      }
+    >();
+    for (const f of deslopReport.findings) {
+      if (!f.paragraphIndex || f.paragraphEnd <= f.paragraphStart) continue;
+      let item = map.get(f.paragraphIndex);
+      if (!item) {
+        item = {
+          index: f.paragraphIndex,
+          start: f.paragraphStart,
+          end: f.paragraphEnd,
+          text: f.paragraphText,
+          severity: f.severity,
+          labels: [],
+        };
+        map.set(f.paragraphIndex, item);
+      }
+      if ((rank[f.severity] ?? 0) > (rank[item.severity] ?? 0)) item.severity = f.severity;
+      const label = deslopRuleLabel(f.type);
+      if (!item.labels.includes(label)) item.labels.push(label);
+    }
+    return [...map.values()].sort((a, b) => a.start - b.start);
+  }, [deslopReport]);
 
   const handleHumanizeOutput = async () => {
     if (streaming || !output.trim() || !window.inkforge) return;
-    const sourceText = output.trim();
-    const report = analyzeAiFlavor(sourceText, styleGuard.bannedPhrases);
-
+    const sourceText = normalizeNewlines(output).trim();
     const controller = new AbortController();
     abortRef.current = controller;
     setPrePolishDraft(sourceText);
     setErrorMsg(null);
+    setHumanizeSummary(null);
     setStreaming(true);
 
+    const MAX_ROUNDS = 3;
+    const MAX_PARAS_PER_ROUND = 12;
+
     try {
-      // Split long chapters (> 4000 chars) cleanly at a paragraph break so polishing preserves 100% full length
-      const chunks: string[] = [];
-      if (sourceText.length > 4000) {
-        const mid = Math.floor(sourceText.length / 2);
-        const splitAt = sourceText.indexOf('\n', mid);
-        if (splitAt > 1200 && splitAt < sourceText.length - 800) {
-          chunks.push(sourceText.slice(0, splitAt).trim());
-          chunks.push(sourceText.slice(splitAt + 1).trim());
-        } else {
-          chunks.push(sourceText);
+      let current = sourceText;
+      let roundsDone = 0;
+      let rewrittenParas = 0;
+      let truncatedEmptyCount = 0;
+      let lastTruncatedReasonLen = 0;
+      let lastTruncatedMaxTokens = 0;
+      let lastHardCount = Number.POSITIVE_INFINITY;
+      let finalReport: DeslopReport | null = null;
+      let cleanNoWork = false;
+
+      for (let round = 1; round <= MAX_ROUNDS; round += 1) {
+        if (controller.signal.aborted) break;
+        const roundReport = await checkDeslopText(current, project, styleGuard);
+        if (!roundReport) break;
+        finalReport = roundReport;
+        const hardCount = roundReport.counts.blocking + roundReport.counts.review_required;
+        // 第一轮即使只有 advisory 也做一次局部润色；后续轮次无硬阻断/需复核或不再改善即停止
+        if (round > 1 && hardCount === 0) break;
+        if (round > 1 && hardCount >= lastHardCount) break;
+        lastHardCount = hardCount;
+
+        if (roundReport.findings.length === 0) {
+          if (round === 1) cleanNoWork = true;
+          break;
         }
-      } else {
-        chunks.push(sourceText);
+
+        const rank: Record<string, number> = { blocking: 3, review_required: 2, advisory: 1 };
+        const taskMap = new Map<
+          number,
+          {
+            paragraphIndex: number;
+            start: number;
+            end: number;
+            text: string;
+            severity: DeslopReport['findings'][number]['severity'];
+            findings: DeslopReport['findings'];
+          }
+        >();
+        for (const f of roundReport.findings) {
+          if (!f.paragraphIndex || f.paragraphEnd <= f.paragraphStart) continue;
+          let task = taskMap.get(f.paragraphIndex);
+          if (!task) {
+            task = {
+              paragraphIndex: f.paragraphIndex,
+              start: f.paragraphStart,
+              end: f.paragraphEnd,
+              text: current.slice(f.paragraphStart, f.paragraphEnd),
+              severity: f.severity,
+              findings: [],
+            };
+            taskMap.set(f.paragraphIndex, task);
+          }
+          task.findings.push(f);
+          if ((rank[f.severity] ?? 0) > (rank[task.severity] ?? 0)) task.severity = f.severity;
+        }
+        const tasks = [...taskMap.values()].sort((a, b) => {
+          const bySeverity = (rank[b.severity] ?? 0) - (rank[a.severity] ?? 0);
+          return bySeverity !== 0 ? bySeverity : a.start - b.start;
+        });
+        if (tasks.length === 0) break;
+
+        roundsDone = round;
+        const batch = tasks.slice(0, MAX_PARAS_PER_ROUND);
+        const replacements: Array<{ start: number; end: number; text: string }> = [];
+
+        for (let i = 0; i < batch.length; i += 1) {
+          if (controller.signal.aborted) break;
+          const task = batch[i];
+          const baseStageLabel = `去 AI 味局部精修 · 第 ${round}/${MAX_ROUNDS} 轮 · 第 ${i + 1}/${batch.length} 个命中段落（第 ${task.paragraphIndex} 段 · 硬阻断 ${roundReport.counts.blocking} · 需复核 ${roundReport.counts.review_required} · 建议 ${roundReport.counts.advisory}）`;
+          setStageHint(`${baseStageLabel}…`);
+          focusOutputRange(task.start, task.end);
+          let segBuf = '';
+          let segReasonLen = 0;
+          const isReasoningModel = isLikelyReasoningModel(activeProfile?.model);
+          const segMaxTokens = isReasoningModel
+            ? Math.min(16384, Math.max(activeProfile?.maxTokens ?? 8192, 8192))
+            : Math.min(
+                8192,
+                Math.max(activeProfile?.maxTokens ?? 4096, Math.round(task.text.length * 3), 4096)
+              );
+          const rawSegMessages = buildDeslopParagraphPolishMessages(
+            project,
+            {
+              paragraphIndex: task.paragraphIndex,
+              paragraphText: task.text,
+              beforeContext: current.slice(Math.max(0, task.start - 360), task.start).trim(),
+              afterContext: current.slice(task.end, task.end + 360).trim(),
+              findings: task.findings,
+            },
+            { mode: roundReport.mode },
+            styleGuard,
+            round
+          );
+          const segMessages = isReasoningModel
+            ? withConciseThinkingHint(rawSegMessages, false)
+            : rawSegMessages;
+          const res = await runAiStreamOnce({
+            profileId: activeProfile?.id,
+            messages: segMessages,
+            temperature: 0.72,
+            maxTokens: segMaxTokens,
+            signal: controller.signal,
+            onChunk: (_acc, delta, rDelta) => {
+              if (delta) segBuf += delta;
+              if (rDelta) {
+                segReasonLen += rDelta.length;
+                if (!segBuf) {
+                  setStageHint(`${baseStageLabel} · 思考中 ${segReasonLen.toLocaleString()} 字…`);
+                }
+              }
+            },
+          });
+          if (res.aborted) break;
+          let rewritten = normalizeNewlines(res.content || segBuf).trim();
+          if (!rewritten && res.finishReason === 'length') {
+            truncatedEmptyCount += 1;
+            lastTruncatedReasonLen = res.reasoning?.length || segReasonLen;
+            lastTruncatedMaxTokens = segMaxTokens;
+            continue;
+          }
+          // 去掉模型可能包裹的代码围栏（不删除正文内的引号）
+          rewritten = rewritten.replace(/^```[a-zA-Z]*\s*\n?/, '').replace(/\n?```\s*$/, '').trim();
+          if (!rewritten) continue;
+          const normalized = await normalizeDeslopText(rewritten, styleGuard);
+          if (normalized) rewritten = normalizeNewlines(normalized.output).trim();
+          if (!rewritten || rewritten === task.text) continue;
+          // 防模型越界：篇幅异常时宁可不替换这一段，下一轮会重新诊断
+          if (
+            rewritten.length > task.text.length * 2 + 200 ||
+            rewritten.length < Math.max(10, Math.floor(task.text.length * 0.4))
+          ) {
+            continue;
+          }
+          replacements.push({ start: task.start, end: task.end, text: rewritten });
+        }
+        if (controller.signal.aborted) break;
+
+        if (replacements.length > 0) {
+          // 从后往前按原偏移拼接：未命中段落一字不动
+          let next = current;
+          for (const rep of [...replacements].sort((a, b) => b.start - a.start)) {
+            next = next.slice(0, rep.start) + rep.text + next.slice(rep.end);
+          }
+          current = next;
+          rewrittenParas += replacements.length;
+          setOutput(current);
+        }
+        finalReport = await checkDeslopText(current, project, styleGuard);
+        if (finalReport) setDeslopReport(finalReport);
+        if (replacements.length === 0) break;
       }
 
-      let polished = '';
-      for (let i = 0; i < chunks.length; i++) {
-        if (controller.signal.aborted) break;
-        setStageHint(
-          chunks.length > 1
-            ? `正在去 AI 味精修第 ${i + 1}/${chunks.length} 段（清除套话 + 重塑呼吸感）…`
-            : '正在去 AI 味精修（清除套话 + 具象白描 + 重塑句式节奏）…'
-        );
-        let segBuf = '';
-        const res = await runAiStreamOnce({
-          profileId: activeProfile?.id,
-          messages: buildHumanizePolishMessages(project, chunks[i], report, styleGuard),
-          temperature: 0.72,
-          maxTokens: Math.min(8192, Math.max(4096, Math.round(chunks[i].length * 2.2))),
-          signal: controller.signal,
-          onChunk: (_acc, delta) => {
-            if (delta) {
-              segBuf += delta;
-              setOutput(polished ? `${polished}\n\n${segBuf}` : segBuf);
-            }
-          },
-        });
-        if (res.aborted) break;
-        const part = (res.content || segBuf).trim();
-        if (part) {
-          polished = polished ? `${polished}\n\n${part}` : part;
-          setOutput(polished);
+      if (finalReport) {
+        setDeslopReport(finalReport);
+        if (cleanNoWork) {
+          setHumanizeSummary('未命中 AI 味段落，无需精修');
+        } else if (rewrittenParas === 0 && truncatedEmptyCount > 0) {
+          const hint = buildEmptyOutputError(
+            'length',
+            lastTruncatedReasonLen,
+            lastTruncatedMaxTokens
+          );
+          setHumanizeSummary(
+            `有 ${truncatedEmptyCount} 段因思考耗尽输出额度未完成改写`
+          );
+          setErrorMsg(hint);
+        } else {
+          const truncNote =
+            truncatedEmptyCount > 0
+              ? ` · ${truncatedEmptyCount} 段思考超限跳过`
+              : '';
+          setHumanizeSummary(
+            `局部精修 ${roundsDone} 轮 · 改写 ${rewrittenParas} 段${truncNote} · 剩余 硬阻断 ${finalReport.counts.blocking} · 需复核 ${finalReport.counts.review_required} · 建议 ${finalReport.counts.advisory}`
+          );
         }
+      } else if (cleanNoWork) {
+        setHumanizeSummary('未命中 AI 味段落，无需精修');
       }
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : String(err));
@@ -757,7 +1119,6 @@ export function AiStreamPanel({
       setStageHint('');
     }
   };
-
   const placeholderByAction: Record<WritingActionKind, string> = {
     continue: selectedBeat
       ? `已绑定大纲「第 ${selectedBeat.chapterNum} 章」，可直接点击生成（选 5000 / 6500 字会自动分 3 幕连写完整大章）…`
@@ -1130,6 +1491,7 @@ export function AiStreamPanel({
             )}
 
           <textarea
+            ref={outputTextareaRef}
             className="ai-output-editable"
             value={output}
             onChange={(e) => setOutput(e.target.value)}
@@ -1137,46 +1499,88 @@ export function AiStreamPanel({
             spellCheck={false}
           />
 
-          {flavorReport && (
-            <div className={`flavor-mini-bar level-${flavorReport.level}`}>
-              <div className="flavor-mini-left">
-                <span className={`flavor-level-pill level-${flavorReport.level}`}>
-                  {flavorReport.levelLabel} ({flavorReport.score})
-                </span>
-                <span className="flavor-mini-detail">
-                  {flavorReport.hits.length > 0
-                    ? `命中 ${flavorReport.totalHits} 处：${flavorReport.hits
-                        .slice(0, 3)
-                        .map((h) => `${h.phrase}×${h.count}`)
-                        .join('、')}`
-                    : flavorReport.rhythmNote}
-                </span>
-              </div>
-              <div className="flavor-mini-actions">
-                {prePolishDraft && (
+          {deslopReport && (() => {
+            const levelInfo = deslopLevelFromReport(deslopReport);
+            return (
+              <div className={`flavor-mini-bar level-${levelInfo.level}`}>
+                <div className="flavor-mini-left">
+                  <span className={`flavor-level-pill level-${levelInfo.level}`}>
+                    {deslopScanning
+                      ? '检测中…'
+                      : `${levelInfo.label} (${deslopReport.counts.total})`}
+                  </span>
+                  <span className="flavor-mini-detail">
+                    {deslopReport.counts.total > 0
+                      ? `硬阻断 ${deslopReport.counts.blocking} · 需复核 ${deslopReport.counts.review_required} · 建议 ${deslopReport.counts.advisory}${humanizeSummary ? `｜${humanizeSummary}` : ''}`
+                      : (humanizeSummary ?? '未命中 AI 句式/退化指纹')}
+                  </span>
+                </div>
+                <div className="flavor-mini-actions">
+                  {prePolishDraft && (
+                    <button
+                      type="button"
+                      className="btn-ghost-sm"
+                      onClick={() => {
+                        setOutput(prePolishDraft);
+                        setPrePolishDraft(null);
+                        setHumanizeSummary(null);
+                      }}
+                      title="还原去 AI 味精修前的初稿"
+                    >
+                      <Undo2 size={11} />
+                      <span>还原</span>
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="btn-ghost-sm"
-                    onClick={() => {
-                      setOutput(prePolishDraft);
-                      setPrePolishDraft(null);
-                    }}
-                    title="还原去 AI 味精修前的初稿"
+                    className="btn-secondary-sm"
+                    onClick={() => void handleHumanizeOutput()}
+                    title="去 AI 味局部精修：只改写检测命中的段落 → 标点规范化 → 复扫，最多 3 轮；未命中段落一字不动，可一键还原初稿"
                   >
-                    <Undo2 size={11} />
-                    <span>还原</span>
+                    <Eraser size={11} />
+                    <span>一键去 AI 味精修</span>
                   </button>
-                )}
-                <button
-                  type="button"
-                  className="btn-secondary-sm"
-                  onClick={() => void handleHumanizeOutput()}
-                  title="保留全部剧情与字数，专程洗掉检测出的 AI 套话并重塑长短句呼吸感"
-                >
-                  <Eraser size={11} />
-                  <span>一键去 AI 味精修</span>
-                </button>
+                </div>
               </div>
+            );
+          })()}
+
+          {deslopReport && paragraphHighlights.length > 0 && (
+            <div className="deslop-paragraph-list">
+              <div className="deslop-paragraph-head">
+                <span>
+                  命中段落（{paragraphHighlights.length} 段）· 点击定位高亮，精修只改这些段落
+                </span>
+              </div>
+              {paragraphHighlights.slice(0, 8).map((p) => {
+                const oneLine = p.text.replace(/\s+/g, ' ');
+                return (
+                  <button
+                    key={p.index}
+                    type="button"
+                    className={`deslop-paragraph-item sev-${p.severity}`}
+                    onClick={() => focusOutputRange(p.start, p.end)}
+                    title="在输出框中选中并高亮这一段"
+                  >
+                    <span className={`deslop-sev-pill sev-${p.severity}`}>
+                      {deslopSeverityLabel(p.severity)}
+                    </span>
+                    <span className="deslop-paragraph-idx">第{p.index}段</span>
+                    <span className="deslop-paragraph-text">
+                      {oneLine.slice(0, 90)}
+                      {oneLine.length > 90 ? '…' : ''}
+                    </span>
+                    <span className="deslop-paragraph-reasons">
+                      {p.labels.slice(0, 3).join(' · ')}
+                    </span>
+                  </button>
+                );
+              })}
+              {paragraphHighlights.length > 8 && (
+                <div className="deslop-paragraph-more">
+                  …另有 {paragraphHighlights.length - 8} 段命中，精修会按严重级别依次处理
+                </div>
+              )}
             </div>
           )}
 

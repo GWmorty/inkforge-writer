@@ -1,4 +1,5 @@
 import type { BookBible, StoryFact } from './bookCreation';
+import type { DeslopMode } from './ai';
 
 export type ProjectKind = 'novel' | 'fanfic' | 'article';
 
@@ -133,6 +134,8 @@ export interface StyleGuardConfig {
   styleSamples: string[];
   customRules: string;
   coreRules?: CoreWritingRules;
+  deslopMode?: DeslopMode;
+  whitelist?: string[];
 }
 
 export interface ProjectData {

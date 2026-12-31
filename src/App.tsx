@@ -48,6 +48,7 @@ import {
   type PendingAiTrigger,
 } from './components/AiStreamPanel';
 import { AutoResizeTextarea } from './components/AutoResizeTextarea';
+import { FreeModeSwitch } from './components/FreeModeSwitch';
 import { BookOutlineHub } from './components/BookOutlineHub';
 import { BookWizardModal } from './components/BookWizard/BookWizardModal';
 import {
@@ -117,7 +118,8 @@ import {
 } from './utils/briefBuilder';
 import { applyQuickPlayBookToProject } from './utils/quickPlayEngine';
 
-type AppView = 'editor' | 'quick_play';
+import { ResearchPage } from './components/Research/ResearchPage';
+type AppView = 'editor' | 'quick_play' | 'research';
 type ThemeMode = 'dark' | 'light' | 'sepia';
 type FontStyle = 'serif' | 'sans';
 type RightTab = 'ai' | 'beats' | 'outline_hub' | 'world_hub';
@@ -174,6 +176,7 @@ export default function App() {
   const [snapshotDialogOpen, setSnapshotDialogOpen] = useState(false);
   const [trashDialogOpen, setTrashDialogOpen] = useState(false);
   const [aiWritingBusyLabel, setAiWritingBusyLabel] = useState<string | null>(null);
+  const [researchSeed, setResearchSeed] = useState<Partial<WizardDraftState>>();
   const [wizardOpen, setWizardOpen] = useState(false);
   const [wizardResumeDraft, setWizardResumeDraft] = useState(false);
   const [wizardDraftInfo, setWizardDraftInfo] = useState<WizardDraftBannerInfo | null>(() => {
@@ -1398,6 +1401,7 @@ export default function App() {
       description: draft.intro.trim(),
     });
     const populated = buildProjectFromWizardDraft(created, draft);
+    if (researchSeed) setAppView('editor');
     await persistProjectNow(populated);
     setProject(populated);
     latestProjectRef.current = populated;
@@ -1654,6 +1658,36 @@ export default function App() {
     }
   };
 
+  // 正文 textarea 随内容自动增高，由外层 .editor-pane 统一滚动：
+  // 避免内层 textarea 滚动条在底部留下「看似没显示完」的空白区。
+  useEffect(() => {
+    const el = editorRef.current;
+    if (!el) return;
+    const resize = () => {
+      el.style.height = 'auto';
+      el.style.height = `${Math.max(480, el.scrollHeight)}px`;
+    };
+    resize();
+    window.addEventListener('resize', resize);
+    return () => window.removeEventListener('resize', resize);
+  }, [
+    activeChapter?.id,
+    activeChapter?.content,
+    fontSize,
+    fontStyle,
+    showChapterNotes,
+    showLeft,
+    showRight,
+  ]);
+
+  // 切换章节后回到正文顶部，避免沿用上一章的 textarea 滚动位置
+  useEffect(() => {
+    const el = editorRef.current;
+    if (el) el.scrollTop = 0;
+    const pane = el?.closest('.editor-pane') as HTMLElement | null;
+    if (pane) pane.scrollTop = 0;
+  }, [activeChapter?.id]);
+
   const triggerSelectionAction = (
     action: WritingActionKind,
     presetId?: string,
@@ -1771,6 +1805,12 @@ export default function App() {
               <Dices size={13} />
               <span>耍一本</span>
             </button>
+            <button type="button" role="tab" aria-selected={appView === 'research'}
+              className={appView === 'research' ? 'topbar-mode-btn active' : 'topbar-mode-btn'}
+              onClick={() => setAppView('research')}>
+              <BookOpen size={13} />
+              <span>选材拆书</span>
+            </button>
           </div>
 
           {appView === 'editor' && (
@@ -1813,6 +1853,8 @@ export default function App() {
               </span>
             </button>
           )}
+
+          <FreeModeSwitch />
         </div>
 
         <div className="topbar-right">
@@ -1943,6 +1985,13 @@ export default function App() {
         </div>
       </header>
 
+      <ResearchPage visible={appView === 'research'} settings={aiSettings}
+        configure={() => openSettingsCenter('models')}
+        launch={(seed) => {
+          setResearchSeed(seed);
+          setWizardResumeDraft(false);
+          setWizardOpen(true);
+        }} />
       {appView === 'quick_play' && (
         <QuickPlayPage
           aiSettings={aiSettings}
@@ -2687,10 +2736,11 @@ export default function App() {
 
       <BookWizardModal
         open={wizardOpen}
+        initialIdea={researchSeed}
         resumeDraft={wizardResumeDraft}
         aiSettings={aiSettings}
         presets={promptPresets}
-        onClose={() => setWizardOpen(false)}
+        onClose={() => { setWizardOpen(false); setResearchSeed(undefined); }}
         onCommitProject={handleCommitWizardProject}
         onDraftChanged={refreshWizardDraftInfo}
         onShowToast={showToast}

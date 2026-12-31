@@ -5,6 +5,7 @@ import type {
   ModelProfile,
 } from '../src/types/ai';
 import type { DiagnosticLogger } from './logger';
+import { applyFreeMode } from './freeMode';
 
 function normalizeBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim().replace(/\/+$/, '');
@@ -240,6 +241,7 @@ export class LlmClientService {
     overrides: { temperature?: number; topP?: number; maxTokens?: number },
     callbacks: StreamCallbacks
   ): Promise<void> {
+    messages = applyFreeMode(messages, profile);
     if (!profile.model.trim()) {
       callbacks.onError('当前模型未填写 Model ID，请先在「多模型配置中心」完善配置。');
       return;

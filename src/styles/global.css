@@ -685,7 +685,7 @@ body,
 }
 
 .editor-textarea {
-  flex: 1;
+  flex: 1 0 auto;
   width: 100%;
   min-height: 480px;
   border: none;
@@ -697,6 +697,7 @@ body,
   resize: none;
   outline: none;
   letter-spacing: 0.02em;
+  overflow-y: hidden;
 }
 
 .editor-textarea::placeholder {
@@ -1062,8 +1063,6 @@ body,
 
 .modal-dialog::backdrop {
   background-color: rgba(0, 0, 0, 0.55);
-  backdrop-filter: blur(2px);
-  overflow: hidden;
   overscroll-behavior: contain;
 }
 
@@ -6982,4 +6981,223 @@ textarea {
 
 .quickplay-custom-dir-input:focus {
   border-color: var(--accent);
+}
+
+/* ===== 自由模式（Free Mode）开关 ===== */
+.free-mode-switch {
+  height: 28px;
+  padding: 0 10px;
+  gap: 6px;
+  border-radius: 8px;
+  border-color: var(--border-subtle);
+  background-color: var(--bg-elevated);
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  flex-shrink: 0;
+}
+
+.free-mode-switch:hover:not(:disabled) {
+  border-color: var(--border-strong);
+}
+
+.free-mode-switch:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+
+.free-mode-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  background: var(--text-muted);
+  transition: background-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.free-mode-state {
+  font-weight: 400;
+  opacity: 0.92;
+}
+
+.free-mode-switch.is-on {
+  color: #2fbf7a;
+  border-color: rgba(52, 199, 123, 0.55);
+  background-color: rgba(52, 199, 123, 0.1);
+}
+
+.free-mode-switch.is-on:hover:not(:disabled) {
+  color: #2fbf7a;
+  background-color: rgba(52, 199, 123, 0.16);
+  border-color: rgba(52, 199, 123, 0.75);
+}
+
+.free-mode-switch.is-on .free-mode-dot {
+  background: #34c77b;
+  box-shadow: 0 0 6px rgba(52, 199, 123, 0.8);
+}
+
+:root[data-theme='light'] .free-mode-switch.is-on,
+:root[data-theme='sepia'] .free-mode-switch.is-on {
+  color: #15803d;
+  border-color: rgba(21, 128, 61, 0.45);
+  background-color: rgba(21, 128, 61, 0.09);
+}
+
+:root[data-theme='light'] .free-mode-switch.is-on:hover:not(:disabled),
+:root[data-theme='sepia'] .free-mode-switch.is-on:hover:not(:disabled) {
+  color: #15803d;
+  background-color: rgba(21, 128, 61, 0.14);
+}
+
+:root[data-theme='light'] .free-mode-switch.is-on .free-mode-dot,
+:root[data-theme='sepia'] .free-mode-switch.is-on .free-mode-dot {
+  background: #16a34a;
+  box-shadow: 0 0 6px rgba(22, 163, 74, 0.65);
+}
+
+/* ===== 去 AI 味检测结果列表 ===== */
+.deslop-finding-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 8px;
+  max-height: 240px;
+  overflow: auto;
+}
+
+.deslop-finding {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: var(--bg-elevated);
+  font-size: 12px;
+  line-height: 1.55;
+}
+
+.deslop-sev-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.deslop-sev-pill.sev-blocking {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.deslop-sev-pill.sev-review_required {
+  background: rgba(245, 158, 11, 0.16);
+  color: #d97706;
+}
+
+.deslop-sev-pill.sev-advisory {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+}
+
+.deslop-finding-loc {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.deslop-finding-rule {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.deslop-finding-msg {
+  color: var(--text-secondary);
+}
+
+.deslop-finding-excerpt {
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.deslop-finding-paragraph {
+  flex: 1 0 100%;
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  line-height: 1.55;
+  padding-top: 4px;
+  border-top: 1px dashed var(--border-subtle);
+  word-break: break-word;
+}
+
+/* AI 输出框下方的命中段落列表（可点击定位高亮） */
+.deslop-paragraph-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+  padding: 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  background: var(--bg-elevated);
+  max-height: 210px;
+  overflow: auto;
+}
+
+.deslop-paragraph-head {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 0 2px 2px;
+}
+
+.deslop-paragraph-item {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 6px;
+  width: 100%;
+  text-align: left;
+  padding: 5px 7px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.deslop-paragraph-item:hover {
+  background: var(--bg-hover);
+  border-color: var(--border-subtle);
+}
+
+.deslop-paragraph-idx {
+  color: var(--text-primary);
+  font-weight: 600;
+  flex-shrink: 0;
+}
+
+.deslop-paragraph-text {
+  flex: 1 1 180px;
+  min-width: 0;
+  color: var(--text-secondary);
+  word-break: break-word;
+}
+
+.deslop-paragraph-reasons {
+  flex: 1 0 100%;
+  color: var(--text-muted);
+  font-size: 11px;
+  padding-left: 2px;
+}
+
+.deslop-paragraph-more {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  padding: 2px 4px;
 }

@@ -2,7 +2,12 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import type {
   AiSettings,
   ConnectionTestResult,
+  DeslopCheckInput,
+  DeslopNormalizeInput,
+  DeslopNormalizeResult,
+  DeslopReport,
   FetchModelsResult,
+  FreeModeState,
   ModelProfile,
   StreamChunkEvent,
   StreamDoneEvent,
@@ -29,6 +34,7 @@ export interface AppInfo {
 }
 
 contextBridge.exposeInMainWorld('inkforge', {
+  research: (op: string, value?: unknown) => ipcRenderer.invoke('research:run', op, value),
   getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke('app:getInfo'),
   setWindowTheme: (mode: 'dark' | 'light' | 'sepia'): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('window:setTheme', mode),
@@ -71,6 +77,17 @@ contextBridge.exposeInMainWorld('inkforge', {
     ipcRenderer.invoke('ai:startStream', input),
   cancelAiStream: (requestId: string): Promise<{ canceled: boolean }> =>
     ipcRenderer.invoke('ai:cancelStream', requestId),
+
+  // Free mode (DeepSeek prompt injection toggle)
+  getFreeModeState: (): Promise<FreeModeState> => ipcRenderer.invoke('free-mode:get'),
+  setFreeModeEnabled: (enabled: boolean): Promise<FreeModeState> =>
+    ipcRenderer.invoke('free-mode:set', enabled),
+
+  // Deslop detector / normalizer (ported from oh-story MIT)
+  deslopCheck: (input: DeslopCheckInput): Promise<DeslopReport> =>
+    ipcRenderer.invoke('deslop:check', input),
+  deslopNormalize: (input: DeslopNormalizeInput): Promise<DeslopNormalizeResult> =>
+    ipcRenderer.invoke('deslop:normalize', input),
 
   onAiStreamChunk: (handler: (ev: StreamChunkEvent) => void): (() => void) => {
     const listener = (_e: IpcRendererEvent, payload: StreamChunkEvent) => handler(payload);

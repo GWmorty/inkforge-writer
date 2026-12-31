@@ -1,7 +1,12 @@
 import type {
   AiSettings,
   ConnectionTestResult,
+  DeslopCheckInput,
+  DeslopNormalizeInput,
+  DeslopNormalizeResult,
+  DeslopReport,
   FetchModelsResult,
+  FreeModeState,
   ModelProfile,
   StreamChunkEvent,
   StreamDoneEvent,
@@ -35,7 +40,8 @@ export interface DiagnosticLogEntry {
   meta?: string;
 }
 
-export interface InkForgeBridge {
+import type { ResearchBridge } from './research';
+export interface InkForgeBridge extends ResearchBridge {
   getAppInfo: () => Promise<AppInfo>;
   setWindowTheme: (mode: 'dark' | 'light' | 'sepia') => Promise<{ ok: boolean }>;
   getDiagnosticLogs: (limit?: number) => Promise<DiagnosticLogEntry[]>;
@@ -66,6 +72,10 @@ export interface InkForgeBridge {
     input: StreamRequestInput
   ) => Promise<{ started: boolean; profileName?: string; model?: string }>;
   cancelAiStream: (requestId: string) => Promise<{ canceled: boolean }>;
+  getFreeModeState: () => Promise<FreeModeState>;
+  setFreeModeEnabled: (enabled: boolean) => Promise<FreeModeState>;
+  deslopCheck: (input: DeslopCheckInput) => Promise<DeslopReport>;
+  deslopNormalize: (input: DeslopNormalizeInput) => Promise<DeslopNormalizeResult>;
   onAiStreamChunk: (handler: (ev: StreamChunkEvent) => void) => () => void;
   onAiStreamDone: (handler: (ev: StreamDoneEvent) => void) => () => void;
   onAiStreamError: (handler: (ev: StreamErrorEvent) => void) => () => void;

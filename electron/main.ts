@@ -5,6 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type {
   AiSettings,
+  DeslopCheckInput,
+  DeslopNormalizeInput,
   ModelProfile,
   StreamRequestInput,
 } from '../src/types/ai';
@@ -16,6 +18,8 @@ import type {
   ProjectData,
 } from '../src/types/models';
 import { AiConfigService } from './aiConfig';
+import { checkDeslop, normalizeDeslop } from './deslop/engine';
+import { getFreeModeState, initFreeMode, setFreeModeEnabled } from './freeMode';
 import { LlmClientService } from './llm';
 import { DiagnosticLogger, type LogLevel } from './logger';
 import { PromptStoreService } from './promptStore';
@@ -36,6 +40,7 @@ let aiConfig: AiConfigService;
 let promptStore: PromptStoreService;
 let logger: DiagnosticLogger;
 const llmClient = new LlmClientService();
+const activeStreamRequestIds = new Set<string>();
 
 type WindowThemeMode = 'dark' | 'light' | 'sepia';
 
@@ -143,6 +148,7 @@ function createMainWindow(): BrowserWindow {
     },
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
+      backgroundThrottling: !isSmokeTest,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -175,7 +181,103 @@ function createMainWindow(): BrowserWindow {
           created.chapters[0].content = '本地写入验证成功。';
           await window.inkforge.saveProject(created);
           const reloaded = await window.inkforge.loadProject(created.id);
+          const snapshotInput = { projectId: created.id, chapterId: created.chapters[0].id,
+            title: '烟测', note: '', content: reloaded.chapters[0].content };
+          const snapshots = await window.inkforge.createSnapshot(snapshotInput);
+          const readBack = await window.inkforge.listSnapshots(created.id, snapshotInput.chapterId);
+          if (!snapshots.length || readBack[0]?.content !== snapshotInput.content) throw Error('snapshot read');
+          await window.inkforge.deleteSnapshot(created.id, snapshotInput.chapterId, snapshots[0].id);
           await window.inkforge.deleteProject(created.id);
+          const clickLabel = async label => {
+            for (let n = 0; n < 40; n++) {
+              const button = Array.from(document.querySelectorAll('button')).find(b =>
+                b.textContent.trim() === label && !b.matches(':disabled'));
+              if (button) {
+                button.click();
+                await new Promise(resolve => setTimeout(resolve, 60));
+                return;
+              }
+              await new Promise(resolve => setTimeout(resolve, 50));
+            }
+            throw Error('Missing button ' + label);
+          };
+          await clickLabel('选材拆书');
+          const area = document.querySelector('.research details textarea');
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(area, '烟测样本,测试作者,都市,1万收藏,一次测试用的故事简介');
+          area.dispatchEvent(new Event('input', { bubbles: true }));
+          await clickLabel('加入榜单');
+          await clickLabel('收藏作品');
+          const favorites = await window.inkforge.research('list');
+          if (favorites[0]?.name !== '烟测样本') throw Error('research save');
+          await clickLabel('黄金三章');
+          const chaptersArea = document.querySelector('.rs-input');
+          if (chaptersArea?.value !== '' || !document.querySelector('.rs-progress')) throw Error('expected empty chapter input');
+          const chaptersText = [1,2,3,4].map(n=>'第'+n+'章 测试\\n'+('第'+n+'天，风吹过了城门。').repeat(30)).join('\\n');
+          Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(chaptersArea, chaptersText);
+          chaptersArea.dispatchEvent(new Event('input',{bubbles:true}));
+          await clickLabel('简介');
+          if (!document.querySelector('.rs-source')?.value.includes('测试用')) throw Error('research transfer');
+          await clickLabel('黄金三章');
+          if (!document.querySelector('.rs-progress')?.textContent.includes('3 / 3') ||
+              !document.querySelector('.rs-input')?.value.includes('第4章')) throw Error('opening preview');
+          const oldTheme = document.documentElement.dataset.theme;
+          const surfaces = new Set();
+          for (const theme of ['dark','light','sepia']) {
+            document.documentElement.dataset.theme = theme;
+            await clickLabel('一键拆解黄金三章');
+            await new Promise(resolve=>setTimeout(resolve,200));
+            const dialog = document.querySelector('dialog[open]:has(.rs-confirm)');
+            if (!dialog || dialog.querySelectorAll('li').length !== 3 ||
+                !dialog.textContent.includes('mock-flash') || !dialog.textContent.includes('调用 4 次') ||
+                dialog.textContent.includes('第4章') || dialog.scrollWidth > dialog.clientWidth + 1)
+              throw Error('invalid research confirmation ' + theme);
+            surfaces.add(getComputedStyle(dialog).backgroundColor);
+            if (theme === 'dark') dialog.querySelector('.btn-secondary').click();
+            if (theme === 'light') dialog.querySelector('.icon-btn').click();
+            if (theme === 'sepia') dialog.close();
+            for(let retry=0;retry<40 && document.querySelector('.rs-confirm');retry++)
+              await new Promise(resolve=>setTimeout(resolve,50));
+            if(document.querySelector('.rs-confirm')) throw Error('dialog remained mounted ' + theme);
+            if ((await window.inkforge.research('list')).length !== 1)
+              throw Error('cancelled analysis must not create a record');
+          }
+          if (surfaces.size !== 3) throw Error('research themes');
+          document.documentElement.dataset.theme = oldTheme;
+          await window.inkforge.research('delete', favorites[0].id);
+          for (const suffix of ['甲','乙']) {
+            const parts = [1,2,3].map(n => ({
+              title:'第'+n+'章 测试', report:'烟测章节', anchor:'风吹过', emotion:n,
+              hook:'谜题', payoff:'转折', clues:'线索',
+              opening:{start:'开场',conflict:'冲突',conflictQuote:'风吹过',promise:'期待',
+                turns:['转折'],questions:['疑点'],technique:'呼应'}
+            }));
+            await window.inkforge.research('save',{id:crypto.randomUUID(),mode:'黄金三章',
+              short:false,date:new Date().toISOString(),complete:true,name:'开篇'+suffix,
+              topics:[],books:[],source:chaptersText,chapterCount:3,report:'测试报告',brief:'',parts});
+          }
+          await clickLabel('写作台');
+          await clickLabel('选材拆书');
+          await clickLabel('历史记录');
+          await clickLabel('开篇甲');
+          if (!document.querySelector('.rs-side mark')) throw Error('missing text evidence');
+          await clickLabel('第2章 测试');
+          if (!document.querySelector('.rs-side article')?.textContent.includes('第2天')) throw Error('opening chapter switch');
+          for (let i=0;i<2;i++) {
+            document.querySelectorAll('.rs-history input')[i].click();
+            await new Promise(resolve=>setTimeout(resolve,120));
+          }
+          if (document.querySelectorAll('.rs-comparison > div').length !== 2) throw Error('comparison');
+          const idea = { title: '烟测灵感', genre: '都市', tags: '测试', idea: '山间来信', risk: '', evidence: '' };
+          await window.inkforge.research('save', { id: crypto.randomUUID(), mode: '选题', short: false,
+            date: new Date().toISOString(), complete: true, name: idea.title, topics: [idea],
+            books: [], source: '', report: '', brief: '', parts: [] });
+          await clickLabel('写作台');
+          await clickLabel('选材拆书');
+          await clickLabel('选题收藏');
+          await clickLabel('烟测灵感');
+          await clickLabel('使用此选题建书');
+          if (!Array.from(document.querySelectorAll('.wizard-shell textarea'))
+              .some(el => el.value.includes(idea.idea))) throw Error('wizard seed');
 
           // Step 3 AI settings & SSE streaming test
           const aiSettings = await window.inkforge.getAiSettings();
@@ -262,7 +364,7 @@ function createMainWindow(): BrowserWindow {
           };
         })()`);
 
-        console.log(JSON.stringify({ smoke: 'ok', ...result }));
+        console.log(JSON.stringify({ smoke: 'ok', snapshots: true, research: true, opening: true, confirmationThemes: 3, comparison: true, ...result }));
         const ok =
           result.hasRoot &&
           result.seededCount >= 1 &&
@@ -312,14 +414,79 @@ function createMainWindow(): BrowserWindow {
     void win.loadFile(join(__dirname, '../dist/index.html'));
   }
 
+  win.webContents.on('render-process-gone', (_event, details) => {
+    logger?.error('renderer', 'Render process gone', {
+      reason: details.reason,
+      exitCode: details.exitCode,
+    });
+    for (const reqId of activeStreamRequestIds) {
+      llmClient.cancelStream(reqId);
+    }
+    activeStreamRequestIds.clear();
+
+    if (!isSmokeTest && details.reason !== 'clean-exit' && !win.isDestroyed()) {
+      void dialog
+        .showMessageBox(win, {
+          type: 'error',
+          title: '界面意外退出',
+          message: `渲染进程意外退出（原因：${details.reason}）`,
+          detail: '已自动中止进行中的模型请求并写入诊断日志。是否立即重新加载界面？',
+          buttons: ['立即重新加载', '关闭窗口'],
+          defaultId: 0,
+          cancelId: 1,
+        })
+        .then(({ response }) => {
+          if (win.isDestroyed()) return;
+          if (response === 0) {
+            win.reload();
+          } else {
+            win.close();
+          }
+        })
+        .catch(() => {
+          // Ignore dialog errors during shutdown
+        });
+    }
+  });
+
+  win.on('unresponsive', () => {
+    logger?.warn('renderer', 'Window became unresponsive');
+  });
+
+  win.on('responsive', () => {
+    logger?.info('renderer', 'Window became responsive again');
+  });
+
   win.on('closed', () => {
+    stopCollection();
+    closeReading();
     mainWindow = null;
   });
 
   return win;
 }
 
+import { closeReading, openReader, readOpening, stopTrial } from './ranking/trial';
+import { ResearchStore } from './researchStore';
+import { collect, stopCollection } from './ranking/service';
+import type { Study, Operation } from '../src/types/research';
+
 function registerIpcHandlers(): void {
+  const research = new ResearchStore(storage.getDataDir());
+  ipcMain.handle('research:run', (event, op: Operation, value: string | Study) => {
+    if (event.sender !== mainWindow?.webContents) throw Error('Invalid research sender');
+    if (op === 'list') return research.list();
+    if (op === 'stop') { stopTrial(); return stopCollection(); }
+    if (op === 'save' && typeof value === 'object') return research.save(value);
+    if (typeof value === 'string') {
+      if (op === 'reader') return openReader(value);
+      if (op === 'trial') return readOpening(value);
+      if (op === 'load') return research.load(value);
+      if (op === 'delete') return research.delete(value);
+      if (op === 'collect') return collect(value);
+    }
+    throw Error('Invalid research request');
+  });
   ipcMain.handle('app:getInfo', () => {
     return {
       name: '墨枢 · AI 写文助手',
@@ -503,6 +670,7 @@ function registerIpcHandlers(): void {
       return { started: false };
     }
 
+    activeStreamRequestIds.add(input.requestId);
     void llmClient.streamChat(
       input.requestId,
       profile,
@@ -523,6 +691,7 @@ function registerIpcHandlers(): void {
           }
         },
         onDone: (result) => {
+          activeStreamRequestIds.delete(input.requestId);
           if (!sender.isDestroyed()) {
             sender.send('ai:streamDone', {
               requestId: input.requestId,
@@ -531,6 +700,7 @@ function registerIpcHandlers(): void {
           }
         },
         onError: (error) => {
+          activeStreamRequestIds.delete(input.requestId);
           if (!sender.isDestroyed()) {
             sender.send('ai:streamError', {
               requestId: input.requestId,
@@ -545,6 +715,7 @@ function registerIpcHandlers(): void {
   });
 
   ipcMain.handle('ai:cancelStream', (_event, requestId: string) => {
+    activeStreamRequestIds.delete(requestId);
     return { canceled: llmClient.cancelStream(requestId) };
   });
 
@@ -552,6 +723,20 @@ function registerIpcHandlers(): void {
   ipcMain.handle('prompts:list', () => promptStore.list());
   ipcMain.handle('prompts:save', (_event, presets: PromptPreset[]) => promptStore.save(presets));
   ipcMain.handle('prompts:resetDefaults', () => promptStore.resetDefaults());
+
+  // Free mode (DeepSeek prompt injection toggle)
+  ipcMain.handle('free-mode:get', () => getFreeModeState());
+  ipcMain.handle('free-mode:set', (_event, enabled: boolean) => {
+    const next = setFreeModeEnabled(enabled);
+    logger?.info('app', 'Free mode changed', { enabled: next.enabled, stored: next.stored });
+    return next;
+  });
+
+  // Deslop detector (ported from oh-story MIT)
+  ipcMain.handle('deslop:check', (_event, input: DeslopCheckInput) => checkDeslop(input));
+  ipcMain.handle('deslop:normalize', (_event, input: DeslopNormalizeInput) =>
+    normalizeDeslop(input)
+  );
 
   // Step 6: Chapter snapshots IPC
   ipcMain.handle(
@@ -583,7 +768,16 @@ app.whenReady().then(() => {
   logger = new DiagnosticLogger(storage.getDataDir());
   llmClient.setLogger(logger);
   aiConfig = new AiConfigService(storage.getDataDir());
+  if (isSmokeTest) {
+    const timestamp = new Date().toISOString();
+    aiConfig.save({ activeProfileId: 'dialog-test', analysisProfileId: null, profiles: [{
+      id: 'dialog-test', name: '本地测试模型', model: 'mock-flash', provider: 'custom',
+      baseUrl: 'http://127.0.0.1:1', apiKey: 'mock', temperature: 0.5, topP: 1,
+      maxTokens: 4096, createdAt: timestamp, updatedAt: timestamp,
+    }] });
+  }
   promptStore = new PromptStoreService(storage.getDataDir());
+  initFreeMode(storage.getDataDir());
 
   logger.info('app', 'InkForge started', {
     version: app.getVersion(),

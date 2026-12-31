@@ -23,12 +23,16 @@ export function ModalDialog({
 
   useEffect(() => {
     const el = dialogRef.current;
-    if (!el) return;
+    if (!el || !el.isConnected) return;
 
-    if (open && !el.open) {
-      el.showModal();
-    } else if (!open && el.open) {
-      el.close();
+    try {
+      if (open && !el.open) {
+        el.showModal();
+      } else if (!open && el.open) {
+        el.close();
+      }
+    } catch {
+      // Ignore InvalidStateError if dialog detaches mid-transition
     }
   }, [open]);
 
@@ -43,39 +47,37 @@ export function ModalDialog({
 
     el.addEventListener('close', handleClose);
 
-    // Fallback light-dismiss for engines without closedby="any"
-    let cleanupFallback: (() => void) | undefined;
-    if (!('closedBy' in HTMLDialogElement.prototype)) {
-      let pressedOutside = false;
-      const isOutside = (e: PointerEvent) => {
-        const rect = el.getBoundingClientRect();
-        return (
-          e.clientX < rect.left ||
-          e.clientX > rect.right ||
-          e.clientY < rect.top ||
-          e.clientY > rect.bottom
-        );
-      };
-      const onPointerDown = (e: PointerEvent) => {
-        pressedOutside = isOutside(e);
-      };
-      const onPointerUp = (e: PointerEvent) => {
-        if (pressedOutside && isOutside(e)) {
-          el.close();
+    // Stable JS light-dismiss (avoids Chromium 134 closedby="any" native crash)
+    let pressedOutside = false;
+    const isOutside = (e: PointerEvent) => {
+      const rect = el.getBoundingClientRect();
+      return (
+        e.clientX < rect.left ||
+        e.clientX > rect.right ||
+        e.clientY < rect.top ||
+        e.clientY > rect.bottom
+      );
+    };
+    const onPointerDown = (e: PointerEvent) => {
+      pressedOutside = isOutside(e);
+    };
+    const onPointerUp = (e: PointerEvent) => {
+      if (pressedOutside && isOutside(e)) {
+        try {
+          if (el.open) el.close();
+        } catch {
+          onClose();
         }
-        pressedOutside = false;
-      };
-      el.addEventListener('pointerdown', onPointerDown);
-      el.addEventListener('pointerup', onPointerUp);
-      cleanupFallback = () => {
-        el.removeEventListener('pointerdown', onPointerDown);
-        el.removeEventListener('pointerup', onPointerUp);
-      };
-    }
+      }
+      pressedOutside = false;
+    };
+    el.addEventListener('pointerdown', onPointerDown);
+    el.addEventListener('pointerup', onPointerUp);
 
     return () => {
       el.removeEventListener('close', handleClose);
-      cleanupFallback?.();
+      el.removeEventListener('pointerdown', onPointerDown);
+      el.removeEventListener('pointerup', onPointerUp);
     };
   }, [onClose]);
 
@@ -84,7 +86,6 @@ export function ModalDialog({
       ref={dialogRef}
       className={`modal-dialog modal-${width}`}
       aria-labelledby={titleId}
-      {...({ closedby: 'any' } as Record<string, string>)}
     >
       <div className="modal-surface">
         <div className="modal-header">

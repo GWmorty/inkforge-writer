@@ -1,4 +1,4 @@
-import type { ChatMessage } from '../types/ai';
+import type { ChatMessage, DeslopReport } from '../types/ai';
 import type {
   CoreWritingRules,
   ProjectData,
@@ -132,6 +132,8 @@ export function createDefaultStyleGuard(): StyleGuardConfig {
     styleSamples: [],
     customRules: '',
     coreRules: { ...DEFAULT_CORE_WRITING_RULES },
+    deslopMode: 'auto',
+    whitelist: [],
   };
 }
 
@@ -149,6 +151,10 @@ export function resolveStyleGuard(project: ProjectData): StyleGuardConfig {
       ? project.styleGuard.styleSamples
       : [],
     customRules: project.styleGuard.customRules ?? '',
+    deslopMode: project.styleGuard.deslopMode ?? 'auto',
+    whitelist: Array.isArray(project.styleGuard.whitelist)
+      ? project.styleGuard.whitelist
+      : [],
     coreRules: {
       ...DEFAULT_CORE_WRITING_RULES,
       ...(project.styleGuard.coreRules ?? {}),
@@ -460,6 +466,148 @@ export function buildHumanizePolishMessages(
       role: 'user',
       content: `${styleBlock}\n\n【本次体检发现的 AI 味问题（务必彻底消除）】\n- 命中套话：${hitSummary}\n- 节奏诊断：${report.rhythmNote}\n\n【待去 AI 味精修的初稿正文】\n${draftText.trim()}\n\n请直接输出去 AI 味精修后的完整正文：`,
     },
+  ];
+}
+
+const DESLOP_SEVERITY_LABEL: Record<string, string> = {
+  blocking: '硬阻断',
+  review_required: '需复核',
+  advisory: '建议',
+};
+
+/**
+ * 闭环去 AI 味精修（第 N 轮）：把 oh-story 风格检测器给出的分级诊断
+ * 连同去 AI 味约束、Few-Shot 文风样本一起交给模型做定向改稿。
+ */
+export function buildDeslopPolishMessages(
+  project: ProjectData,
+  draftText: string,
+  report: DeslopReport,
+  config: StyleGuardConfig,
+  round: number
+): ChatMessage[] {
+  const styleBlock = buildAntiAiPromptBlock(project, {
+    ...config,
+    enabled: true,
+    strength: config.strength === 'light' ? 'standard' : config.strength,
+  });
+
+  const formatFinding = (f: DeslopReport['findings'][number]): string => {
+    const sev = DESLOP_SEVERITY_LABEL[f.severity] ?? f.severity;
+    const snippet = f.excerpt ? `（片段：${f.excerpt}）` : '';
+    return `- [${sev}] 第${f.line}行第${f.column}列 ${f.type}：${f.message}${snippet}`;
+  };
+
+  const ordered = [...report.findings].sort((a, b) => {
+    const weight: Record<string, number> = { blocking: 0, review_required: 1, advisory: 2 };
+    return (weight[a.severity] ?? 9) - (weight[b.severity] ?? 9);
+  });
+  const issueLines = ordered.slice(0, 60).map(formatFinding);
+  if (report.findings.length > 60) {
+    issueLines.push(`- 另有 ${report.findings.length - 60} 条同类提示未逐条列出，请按对应规则一并处理。`);
+  }
+
+  const c = report.counts;
+  const roundNote =
+    round > 1
+      ? `这是第 ${round} 轮定向精修：上一轮改稿后仍剩 硬阻断 ${c.blocking}、需复核 ${c.review_required}、建议 ${c.advisory}。本轮只改写仍命中的问题句，不要整篇重写，不要把已经自然的口语改回书面腔，也不得引入新套话。`
+      : '';
+
+  const system = [
+    '你是中文网文白金级主笔与文字精修编辑，任务是做「去 AI 味」的定向精修（不是整篇重写）。',
+    '铁律：',
+    '1. 绝对保留原文全部剧情事件、人物与角色名、设定、伏笔、对话核心意思、信息揭露顺序与篇幅长度（字数保持原文的 90%~110%）。',
+    '2. 硬阻断项（blocking，如复读、截断、占位拒绝语、Markdown 粗体、工程词泄漏）必须彻底清除或改写；需复核项（review_required，如不是…而是…、否定排比、音量反差、平静比喻、预告式收尾、破折号过密）必须优先自然改写；建议项（advisory）按语境取舍，确实承担叙事功能的可保留，不要机械删词。',
+    '3. 改法要落到具体动作、台词、物件后果或人物当下判断上；不要用更多微动作、空镜摆设、生僻辞藻替换套话，不要把竖屏短段强行合成长句，也不要删掉区分事物与承接前后的必要修饰。',
+    '4. 不添加任何修改说明、标题、前后对照或道歉声明。',
+    '5. 直接输出精修后的完整正文。',
+  ].join('\n');
+
+  const user = [
+    styleBlock,
+    `【去味检测结果（第 ${round} 轮）】\n检测模式：${report.mode === 'short' ? '短篇' : '长篇'}｜硬阻断 ${c.blocking}｜需复核 ${c.review_required}｜建议 ${c.advisory}｜其中句式 ${c.style}、退化/泄漏 ${c.degeneration}`,
+    issueLines.length > 0
+      ? issueLines.join('\n')
+      : '- 本轮未命中句式/退化规则；仍请按去 AI 味约束检查空泛套话与节奏，做轻微精修。',
+    roundNote,
+    `【待精修正文】\n${draftText.trim()}\n\n请直接输出精修后的完整正文：`,
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
+  ];
+}
+
+/**
+ * 局部去 AI 味精修（第 N 轮 · 单个命中段落）：只改这一段，前后段落只作为衔接参考。
+ * 返回给调用方后按原偏移量拼接回全文，保证未命中段落一字不变。
+ */
+export function buildDeslopParagraphPolishMessages(
+  project: ProjectData,
+  task: {
+    paragraphIndex: number;
+    paragraphText: string;
+    beforeContext: string;
+    afterContext: string;
+    findings: DeslopReport['findings'];
+  },
+  report: Pick<DeslopReport, 'mode'>,
+  config: StyleGuardConfig,
+  round: number
+): ChatMessage[] {
+  const styleBlock = buildAntiAiPromptBlock(project, {
+    ...config,
+    enabled: true,
+    strength: config.strength === 'light' ? 'standard' : config.strength,
+  });
+
+  const order: Record<string, number> = { blocking: 0, review_required: 1, advisory: 2 };
+  const findings = [...task.findings].sort(
+    (a, b) => (order[a.severity] ?? 9) - (order[b.severity] ?? 9)
+  );
+  const counts = {
+    blocking: findings.filter((f) => f.severity === 'blocking').length,
+    review_required: findings.filter((f) => f.severity === 'review_required').length,
+    advisory: findings.filter((f) => f.severity === 'advisory').length,
+  };
+  const issueLines = findings.map((f) => {
+    const sev = DESLOP_SEVERITY_LABEL[f.severity] ?? f.severity;
+    const snippet = f.excerpt ? `（命中片段：${f.excerpt}）` : '';
+    return `- [${sev}] ${f.type}：${f.message}${snippet}`;
+  });
+
+  const system = [
+    '你是中文网文白金级主笔与文字精修编辑，任务是只对【目标段落】做「去 AI 味」的局部精修；其他段落一字不改，你也不需要输出其他段落。',
+    '铁律：',
+    '1. 只输出改写后的目标段落正文，不要输出上文/下文、标题、段号、说明、前后对照或代码块围栏。',
+    '2. 保留目标段落内的全部事实、人物名、动作结果、对话核心意思、信息揭露顺序与伏笔，不新增剧情，不删改设定。',
+    '3. 字数控制在目标段落原文的 85%~115%；只修诊断指出的问题句与明显 AI 腔，不要用更多微动作、空镜摆设、生僻辞藻替换套话，不要把正常短段强行合并，也不要把已经自然的口语改回书面腔。',
+    '4. 硬阻断项（blocking）必须清除；需复核项（review_required，如不是…而是…、否定排比、音量反差、平静比喻、预告式收尾、破折号过密）优先自然改写；建议项（advisory）按语境取舍，确实承担叙事功能的可保留。',
+    '5. 如果本段确实没有需要改的地方，原样输出本段即可。',
+  ].join('\n');
+
+  const user = [
+    styleBlock,
+    `【去味检测结果（第 ${round} 轮 · 目标：第 ${task.paragraphIndex} 段）】\n检测模式：${report.mode === 'short' ? '短篇' : '长篇'}｜本段命中 硬阻断 ${counts.blocking} · 需复核 ${counts.review_required} · 建议 ${counts.advisory}`,
+    issueLines.join('\n'),
+    task.beforeContext
+      ? `【上文（仅作承接参考，绝对不要改写，也不要输出）】\n${task.beforeContext}`
+      : '',
+    `【目标段落（只改写并只输出这一段）】\n${task.paragraphText}`,
+    task.afterContext
+      ? `【下文（仅作衔接参考，绝对不要改写，也不要输出）】\n${task.afterContext}`
+      : '',
+    '请只输出改写后的目标段落正文：',
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: user },
   ];
 }
 

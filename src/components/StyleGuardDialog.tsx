@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   CloudDownload,
   Eraser,
@@ -9,7 +9,7 @@ import {
   Wand2,
   X,
 } from 'lucide-react';
-import type { AiSettings } from '../types/ai';
+import type { AiSettings, DeslopMode, DeslopReport } from '../types/ai';
 import type {
   AntiAiStrength,
   Chapter,
@@ -17,7 +17,6 @@ import type {
   StyleGuardConfig,
 } from '../types/models';
 import {
-  analyzeAiFlavor,
   buildBlacklistUpdateMessages,
   CORE_WRITING_RULE_META,
   DEFAULT_BANNED_PHRASES,
@@ -26,6 +25,12 @@ import {
   parseBlacklistUpdateOutput,
   resolveStyleGuard,
 } from '../utils/antiAiStyle';
+import {
+  checkDeslopText,
+  deslopLevelFromReport,
+  deslopRuleLabel,
+  deslopSeverityLabel,
+} from '../utils/deslopClient';
 import { runAiStreamOnce } from '../utils/streamRunner';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
 import { ModalDialog } from './ModalDialog';
@@ -67,6 +72,8 @@ export function StyleGuardDialog({
   const [showRemoteSync, setShowRemoteSync] = useState(false);
   const [remoteUrl, setRemoteUrl] = useState('');
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [chapterReport, setChapterReport] = useState<DeslopReport | null>(null);
+  const [reportLoading, setReportLoading] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -138,10 +145,32 @@ export function StyleGuardDialog({
     }
   };
 
-  const chapterReport = useMemo(() => {
-    if (!open || !activeChapter?.content.trim()) return null;
-    return analyzeAiFlavor(activeChapter.content, draft.bannedPhrases);
-  }, [open, activeChapter?.content, draft.bannedPhrases]);
+  useEffect(() => {
+    if (!open || !activeChapter?.content.trim()) {
+      setChapterReport(null);
+      setReportLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setReportLoading(true);
+    const timer = window.setTimeout(() => {
+      void checkDeslopText(activeChapter.content, project, draft)
+        .then((report) => {
+          if (cancelled) return;
+          setChapterReport(report);
+          setReportLoading(false);
+        })
+        .catch(() => {
+          if (cancelled) return;
+          setChapterReport(null);
+          setReportLoading(false);
+        });
+    }, 180);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, activeChapter?.content, project, draft.deslopMode, draft.whitelist]);
 
   const handleAddPhrase = () => {
     const incoming = newPhrase
@@ -229,31 +258,143 @@ export function StyleGuardDialog({
   const bodyContent = (
       <div className="style-guard-body">
         {/* Live report for currently open chapter */}
-        {chapterReport && activeChapter && (
-          <div className={`flavor-report-card level-${chapterReport.level}`}>
-            <div className="flavor-report-head">
-              <div className="flavor-score-group">
-                <Eraser size={14} />
-                <strong>当前章「{activeChapter.title}」AI 味体检</strong>
-                <span className={`flavor-level-pill level-${chapterReport.level}`}>
-                  {chapterReport.levelLabel} · 指数 {chapterReport.score}/100
-                </span>
-              </div>
-              <span className="flavor-rhythm-note">{chapterReport.rhythmNote}</span>
-            </div>
-            {chapterReport.hits.length > 0 ? (
-              <div className="flavor-hits-row">
-                {chapterReport.hits.slice(0, 10).map((h) => (
-                  <span key={h.phrase} className="flavor-hit-tag">
-                    {h.phrase} ×{h.count}
+        {activeChapter && (() => {
+          const levelInfo = deslopLevelFromReport(chapterReport);
+          const ruleCounts = chapterReport
+            ? Object.entries(
+                chapterReport.findings.reduce<Record<string, number>>((acc, f) => {
+                  acc[f.type] = (acc[f.type] ?? 0) + 1;
+                  return acc;
+                }, {})
+              ).slice(0, 10)
+            : [];
+          const hitParagraphCount = chapterReport
+            ? new Set(
+                chapterReport.findings
+                  .map((f) => f.paragraphIndex)
+                  .filter((n) => n > 0)
+              ).size
+            : 0;
+          return (
+            <div className={`flavor-report-card level-${levelInfo.level}`}>
+              <div className="flavor-report-head">
+                <div className="flavor-score-group">
+                  <Eraser size={14} />
+                  <strong>当前章「{activeChapter.title}」AI 味体检</strong>
+                  <span className={`flavor-level-pill level-${levelInfo.level}`}>
+                    {reportLoading
+                      ? '检测中…'
+                      : `${levelInfo.label} · ${chapterReport?.counts.total ?? 0} 项`}
                   </span>
-                ))}
+                </div>
+                {chapterReport && (
+                  <span className="flavor-rhythm-note">
+                    {chapterReport.mode === 'short' ? '短篇阈值' : '长篇阈值'}｜硬阻断{' '}
+                    {chapterReport.counts.blocking} · 需复核 {chapterReport.counts.review_required} · 建议{' '}
+                    {chapterReport.counts.advisory}
+                    {hitParagraphCount > 0 ? ` · 命中 ${hitParagraphCount} 段` : ''}
+                    {chapterReport.counts.degeneration > 0
+                      ? ` · 退化/泄漏 ${chapterReport.counts.degeneration}`
+                      : ''}
+                  </span>
+                )}
               </div>
-            ) : (
-              <p className="flavor-clean-msg">未命中常见 AI 套话黑名单，当前正文自然度良好。</p>
-            )}
+
+              {chapterReport && chapterReport.findings.length > 0 ? (
+                <>
+                  <div className="flavor-hits-row">
+                    {ruleCounts.map(([type, count]) => (
+                      <span key={type} className="flavor-hit-tag">
+                        {deslopRuleLabel(type)} ×{count}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="deslop-finding-list">
+                    {chapterReport.findings.slice(0, 12).map((f, idx) => (
+                      <div
+                        key={`${f.source}-${f.type}-${f.line}-${f.column}-${idx}`}
+                        className={`deslop-finding severity-${f.severity}`}
+                      >
+                        <span className={`deslop-sev-pill sev-${f.severity}`}>
+                          {deslopSeverityLabel(f.severity)}
+                        </span>
+                        <span className="deslop-finding-loc">
+                          L{f.line}:{f.column}
+                        </span>
+                        <span className="deslop-finding-rule">{deslopRuleLabel(f.type)}</span>
+                        <span className="deslop-finding-msg">{f.message}</span>
+                        {f.excerpt && (
+                          <span className="deslop-finding-excerpt">「{f.excerpt}」</span>
+                        )}
+                        {f.paragraphText && (
+                          <span className="deslop-finding-paragraph">
+                            命中第 {f.paragraphIndex} 段：
+                            {f.paragraphText.replace(/\s+/g, ' ').slice(0, 160)}
+                            {f.paragraphText.replace(/\s+/g, ' ').length > 160 ? '…' : ''}
+                          </span>
+                        )}
+                      </div>
+                    ))}
+                    {chapterReport.findings.length > 12 && (
+                      <p className="flavor-clean-msg">
+                        另有 {chapterReport.findings.length - 12} 条提示，点击「一键去 AI 味精修」会按完整诊断逐轮处理。
+                      </p>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <p className="flavor-clean-msg">
+                  {reportLoading
+                    ? '正在扫描 AI 句式与退化指纹…'
+                    : '未命中 AI 句式/退化指纹，当前正文自然度良好。'}
+                </p>
+              )}
+            </div>
+          );
+        })()}
+
+        {/* Deslop mode & whitelist */}
+        <div className="style-guard-section">
+          <div className="style-section-head">
+            <label>去味检测设置（长篇 / 短篇阈值 + 白名单）</label>
           </div>
-        )}
+          <div className="form-row-2">
+            <div className="form-field">
+              <label>检测模式</label>
+              <select
+                className="text-input"
+                value={draft.deslopMode ?? 'auto'}
+                onChange={(e) =>
+                  setDraft((p) => ({ ...p, deslopMode: e.target.value as DeslopMode }))
+                }
+              >
+                <option value="auto">自动（文章按短篇、网文按长篇）</option>
+                <option value="long">长篇（单章 2000~3500 字阈值）</option>
+                <option value="short">短篇（整篇 8000~13000 字阈值）</option>
+              </select>
+            </div>
+            <div className="form-field">
+              <label>白名单（一行一个原文字面片段，# 开头为注释，不参与句式检测）</label>
+              <AutoResizeTextarea
+                className="textarea-input-sm"
+                minRows={2}
+                maxHeight={140}
+                expandTitle="编辑去味白名单"
+                value={(draft.whitelist ?? []).join('\n')}
+                onChange={(e) =>
+                  setDraft((p) => ({
+                    ...p,
+                    whitelist: e.target.value
+                      .split(/\r?\n/)
+                      .map((s) => s.trim())
+                      .filter(Boolean),
+                  }))
+                }
+                placeholder={'# 来源：作者指定保留；用途：角色口癖\n他娘的'}
+              />
+            </div>
+          </div>
+        </div>
 
         {/* Master switch & strength */}
         <div className="style-guard-section">

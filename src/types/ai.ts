@@ -87,6 +87,63 @@ export interface FetchModelsResult {
   error?: string;
 }
 
+export interface FreeModeState {
+  enabled: boolean;
+  stored: boolean;
+  envDisabled: boolean;
+  file: string | null;
+}
+
+export type DeslopMode = 'auto' | 'long' | 'short';
+export type DeslopSeverity = 'blocking' | 'review_required' | 'advisory';
+
+export interface DeslopFinding {
+  source: 'style' | 'degeneration';
+  line: number;
+  column: number;
+  type: string;
+  severity: DeslopSeverity;
+  review: 'mechanical' | 'semantic';
+  message: string;
+  excerpt: string;
+  paragraphIndex: number;
+  paragraphStart: number;
+  paragraphEnd: number;
+  paragraphText: string;
+}
+
+export interface DeslopReport {
+  mode: 'long' | 'short';
+  findings: DeslopFinding[];
+  styleFindings: DeslopFinding[];
+  degenerationFindings: DeslopFinding[];
+  counts: {
+    total: number;
+    blocking: number;
+    review_required: number;
+    advisory: number;
+    style: number;
+    degeneration: number;
+  };
+}
+
+export interface DeslopCheckInput {
+  text: string;
+  mode?: DeslopMode;
+  whitelist?: string[];
+}
+
+export interface DeslopNormalizeInput {
+  text: string;
+  whitelist?: string[];
+}
+
+export interface DeslopNormalizeResult {
+  output: string;
+  findings: Array<{ line: number; column: number; type: string; message: string }>;
+  changed: boolean;
+}
+
 export const PROVIDER_PRESETS: ProviderPreset[] = [
   {
     id: 'deepseek',
