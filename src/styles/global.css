@@ -343,6 +343,7 @@ body,
 
 /* Main 3-column workspace */
 .workspace {
+  position: relative;
   flex: 1;
   min-height: 0;
   display: flex;
@@ -6146,23 +6147,31 @@ textarea {
   border-radius: 8px;
   background: var(--bg-elevated);
   border: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+  white-space: nowrap;
   -webkit-app-region: no-drag;
 }
 
 .topbar-mode-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   height: 26px;
-  padding: 0 10px;
+  padding: 0 9px;
   border: none;
   border-radius: 6px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 12.5px;
+  font-size: 12px;
   font-weight: 500;
+  white-space: nowrap;
+  flex-shrink: 0;
   cursor: pointer;
   transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.topbar-mode-btn svg {
+  flex-shrink: 0;
 }
 
 .topbar-mode-btn:hover {
@@ -7200,4 +7209,97 @@ textarea {
   font-size: 11.5px;
   color: var(--text-muted);
   padding: 2px 4px;
+}
+
+
+/* v0.4.7: Relocated sidebar collapse/expand controls & anti-wrap topbar guards */
+.topbar .project-switcher-btn {
+  flex: 0 1 210px;
+  min-width: 76px;
+  overflow: hidden;
+}
+
+.topbar .kind-badge {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.topbar .brand-name {
+  white-space: nowrap;
+}
+
+.sidebar-edge-expand {
+  position: absolute;
+  top: 10px;
+  z-index: 25;
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background-color: var(--bg-surface);
+  color: var(--text-secondary);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+
+.sidebar-edge-expand:hover {
+  opacity: 1;
+  color: var(--text-primary);
+  border-color: var(--accent);
+  background-color: var(--bg-elevated);
+}
+
+.sidebar-edge-expand.is-left {
+  left: 10px;
+}
+
+.sidebar-edge-expand.is-right {
+  right: 10px;
+}
+
+.panel-tabs-collapse-btn {
+  align-self: center;
+  flex-shrink: 0;
+  margin-right: 2px;
+}
+
+.statusbar-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 20px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.statusbar-icon-btn:hover {
+  background-color: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.statusbar-icon-btn.active {
+  color: var(--accent-text);
+}
+
+@media (max-width: 1240px) {
+  .topbar .kind-badge {
+    display: none;
+  }
+  .topbar .project-switcher-btn {
+    max-width: 150px;
+  }
+  .topbar .model-pill-btn {
+    max-width: 155px;
+  }
 }

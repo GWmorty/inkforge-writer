@@ -14,6 +14,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
+  Compass,
   Dices,
   Download,
   Feather,
@@ -31,7 +32,11 @@ import {
   Maximize2,
   Minimize2,
   PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   PanelRight,
+  PanelRightClose,
+  PanelRightOpen,
   Pencil,
   Save,
   Settings,
@@ -1765,18 +1770,6 @@ export default function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
-          {appView === 'editor' && (
-            <button
-              type="button"
-              className={`icon-btn ${showLeft ? 'active' : ''}`}
-              onClick={() => setShowLeft((v) => !v)}
-              title="切换左侧目录栏"
-              aria-label="切换左侧目录栏"
-            >
-              <PanelLeft size={16} />
-            </button>
-          )}
-
           <div className="brand">
             <Feather size={17} />
             <span className="brand-name">墨枢</span>
@@ -1805,10 +1798,15 @@ export default function App() {
               <Dices size={13} />
               <span>耍一本</span>
             </button>
-            <button type="button" role="tab" aria-selected={appView === 'research'}
+            <button
+              type="button"
+              role="tab"
+              aria-selected={appView === 'research'}
               className={appView === 'research' ? 'topbar-mode-btn active' : 'topbar-mode-btn'}
-              onClick={() => setAppView('research')}>
-              <BookOpen size={13} />
+              onClick={() => setAppView('research')}
+              title="选材调研与热榜拆书分析"
+            >
+              <Compass size={13} />
               <span>选材拆书</span>
             </button>
           </div>
@@ -1958,30 +1956,6 @@ export default function App() {
           >
             <Settings size={15} />
           </button>
-
-          {appView === 'editor' && (
-            <>
-              <button
-                type="button"
-                className={`icon-btn topbar-view-btn ${isFocusMode ? 'active' : ''}`}
-                onClick={toggleFocusMode}
-                title={isFocusMode ? '退出专注模式 (Ctrl+\\)' : '专注码字模式 (Ctrl+\\)'}
-                aria-label={isFocusMode ? '退出专注模式' : '专注码字模式'}
-              >
-                {isFocusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
-              </button>
-
-              <button
-                type="button"
-                className={`icon-btn topbar-view-btn ${showRight ? 'active' : ''}`}
-                onClick={() => setShowRight((v) => !v)}
-                title="切换右侧助手栏"
-                aria-label="切换右侧助手栏"
-              >
-                <PanelRight size={16} />
-              </button>
-            </>
-          )}
         </div>
       </header>
 
@@ -2011,6 +1985,18 @@ export default function App() {
         className="workspace"
         style={appView === 'editor' ? undefined : { display: 'none' }}
       >
+        {!showLeft && (
+          <button
+            type="button"
+            className="sidebar-edge-expand is-left"
+            onClick={() => setShowLeft(true)}
+            title="展开左侧目录栏"
+            aria-label="展开左侧目录栏"
+          >
+            <PanelLeftOpen size={15} />
+          </button>
+        )}
+
         {showLeft && (
           <aside className="sidebar sidebar-left" aria-label="目录导航">
             <div className="sidebar-header">
@@ -2051,6 +2037,15 @@ export default function App() {
                   aria-label={isNovelLike ? '新建章节' : '新建文章'}
                 >
                   <FilePlus2 size={14} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn-xs sidebar-collapse-btn"
+                  onClick={() => setShowLeft(false)}
+                  title="收起左侧目录栏"
+                  aria-label="收起左侧目录栏"
+                >
+                  <PanelLeftClose size={14} />
                 </button>
               </div>
             </div>
@@ -2446,11 +2441,32 @@ export default function App() {
           )}
         </main>
 
+        {!showRight && (
+          <button
+            type="button"
+            className="sidebar-edge-expand is-right"
+            onClick={() => setShowRight(true)}
+            title="展开右侧助手栏"
+            aria-label="展开右侧助手栏"
+          >
+            <PanelRightOpen size={15} />
+          </button>
+        )}
+
         <aside
           className={`sidebar sidebar-right ${showRight ? '' : 'is-collapsed-pane'}`}
           aria-label="AI 助手与大纲设定面板"
         >
           <div className="panel-tabs" role="tablist">
+            <button
+              type="button"
+              className="icon-btn-xs panel-tabs-collapse-btn"
+              onClick={() => setShowRight(false)}
+              title="收起右侧助手栏"
+              aria-label="收起右侧助手栏"
+            >
+              <PanelRightClose size={14} />
+            </button>
             <button
               type="button"
               role="tab"
@@ -2666,6 +2682,16 @@ export default function App() {
         style={appView === 'editor' ? undefined : { display: 'none' }}
       >
         <div className="statusbar-left">
+          <button
+            type="button"
+            className={`statusbar-icon-btn ${showLeft ? 'active' : ''}`}
+            onClick={() => setShowLeft((v) => !v)}
+            title={showLeft ? '收起左侧目录栏' : '展开左侧目录栏'}
+            aria-label={showLeft ? '收起左侧目录栏' : '展开左侧目录栏'}
+          >
+            <PanelLeft size={13} />
+          </button>
+          <span className="divider">·</span>
           <span>
             本章 {activeWordStats.total.toLocaleString()} 字
             <span className="statusbar-cjk-detail">
@@ -2711,6 +2737,25 @@ export default function App() {
           <span title={appInfo?.userDataPath ?? ''}>
             {appInfo ? `本地存储 · v${appInfo.version}` : '浏览器预览'}
           </span>
+          <span className="divider">·</span>
+          <button
+            type="button"
+            className={`statusbar-icon-btn ${isFocusMode ? 'active' : ''}`}
+            onClick={toggleFocusMode}
+            title={isFocusMode ? '退出专注模式 (Ctrl+\\)' : '专注码字模式 (Ctrl+\\)'}
+            aria-label={isFocusMode ? '退出专注模式' : '专注码字模式'}
+          >
+            {isFocusMode ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+          </button>
+          <button
+            type="button"
+            className={`statusbar-icon-btn ${showRight ? 'active' : ''}`}
+            onClick={() => setShowRight((v) => !v)}
+            title={showRight ? '收起右侧助手栏' : '展开右侧助手栏'}
+            aria-label={showRight ? '收起右侧助手栏' : '展开右侧助手栏'}
+          >
+            <PanelRight size={13} />
+          </button>
         </div>
       </footer>
 
