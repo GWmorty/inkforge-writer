@@ -13,7 +13,7 @@
 [![Stack](https://img.shields.io/badge/技术栈-Electron%2035%20%2B%20React%2019-61DAFB?style=flat-square)](#开发与本地构建)
 [![Local First](https://img.shields.io/badge/数据存储-100%25%20本地硬盘-10B981?style=flat-square)](#数据安全与隐私)
 
-[⬇️ 下载 Windows 免安装便携版](https://github.com/GWmorty/inkforge-writer/releases/latest) · [✨ 核心特性](#核心特性) · [🚀 3 分钟上手](#3-分钟快速上手) · [❓ 常见问题](#常见问题)
+[⬇️ 下载 Windows 免安装便携版](https://github.com/GWmorty/inkforge-writer/releases/latest) · [🖼️ 界面预览](#界面预览) · [✨ 核心特性](#核心特性) · [🚀 3 分钟上手](#3-分钟快速上手) · [❓ 常见问题](#常见问题)
 
 </div>
 
@@ -29,6 +29,18 @@
 5. **绑定单一平台**：数据存在云端、无法自由切换模型，或换模型就得重新搬运设定。
 
 **墨枢写文助手**将所有文稿、设定、快照与模型配置全部保存在你的本机硬盘，通过自带 API Key（BYOK）或本地 Ollama / LM Studio，让你自由驾驭 DeepSeek、通义千问、Kimi、智谱 GLM、Claude、Gemini 等任意 OpenAI 兼容模型。
+
+---
+
+## 界面预览
+
+| 正式写作台（深色主题 · 一键续写） | 「耍一本」趣味随机小说盲盒 |
+| :---: | :---: |
+| ![正式写作台深色主题](./docs/screenshots/workspace-dark.png) | ![耍一本随机小说盲盒](./docs/screenshots/quickplay-lobby.png) |
+
+| 四步式「从零建书向导」 | 护眼纸张主题 & 「精细按纲」面板 |
+| :---: | :---: |
+| ![从零建书向导](./docs/screenshots/book-wizard.png) | ![护眼纸张主题与精细按纲](./docs/screenshots/workspace-sepia.png) |
 
 ---
 
