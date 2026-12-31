@@ -1,0 +1,98 @@
+import type {
+  AiSettings,
+  ConnectionTestResult,
+  FetchModelsResult,
+  ModelProfile,
+  StreamChunkEvent,
+  StreamDoneEvent,
+  StreamErrorEvent,
+  StreamRequestInput,
+} from './ai';
+import type {
+  ChapterSnapshot,
+  CreateProjectInput,
+  ExportFileInput,
+  ExportFileResult,
+  ImportedTextFile,
+  ProjectData,
+  ProjectSummary,
+} from './models';
+import type { PromptPreset } from './prompts';
+
+export interface AppInfo {
+  name: string;
+  version: string;
+  platform: string;
+  electronVersion: string;
+  userDataPath: string;
+}
+
+export interface DiagnosticLogEntry {
+  timestamp: string;
+  level: 'info' | 'warn' | 'error';
+  scope: string;
+  message: string;
+  meta?: string;
+}
+
+export interface InkForgeBridge {
+  getAppInfo: () => Promise<AppInfo>;
+  setWindowTheme: (mode: 'dark' | 'light' | 'sepia') => Promise<{ ok: boolean }>;
+  getDiagnosticLogs: (limit?: number) => Promise<DiagnosticLogEntry[]>;
+  writeDiagnosticLog: (
+    level: 'info' | 'warn' | 'error',
+    scope: string,
+    message: string,
+    meta?: Record<string, unknown> | string
+  ) => Promise<{ ok: boolean }>;
+  clearDiagnosticLogs: () => Promise<{ ok: boolean }>;
+  openLogsDir: () => Promise<string>;
+  getDiagnosticBundleText: () => Promise<string>;
+  exportDiagnosticLogs: () => Promise<ExportFileResult>;
+  openDataDir: () => Promise<string>;
+  listProjects: () => Promise<ProjectSummary[]>;
+  loadProject: (id: string) => Promise<ProjectData>;
+  createProject: (input: CreateProjectInput) => Promise<ProjectData>;
+  saveProject: (project: ProjectData) => Promise<ProjectSummary>;
+  deleteProject: (id: string) => Promise<{ ok: boolean }>;
+  importTextFile: () => Promise<ImportedTextFile | null>;
+  exportFile: (input: ExportFileInput) => Promise<ExportFileResult>;
+
+  getAiSettings: () => Promise<AiSettings>;
+  saveAiSettings: (settings: AiSettings) => Promise<AiSettings>;
+  fetchModels: (profile: ModelProfile) => Promise<FetchModelsResult>;
+  testModelConnection: (profile: ModelProfile) => Promise<ConnectionTestResult>;
+  startAiStream: (
+    input: StreamRequestInput
+  ) => Promise<{ started: boolean; profileName?: string; model?: string }>;
+  cancelAiStream: (requestId: string) => Promise<{ canceled: boolean }>;
+  onAiStreamChunk: (handler: (ev: StreamChunkEvent) => void) => () => void;
+  onAiStreamDone: (handler: (ev: StreamDoneEvent) => void) => () => void;
+  onAiStreamError: (handler: (ev: StreamErrorEvent) => void) => () => void;
+
+  listPrompts: () => Promise<PromptPreset[]>;
+  savePrompts: (presets: PromptPreset[]) => Promise<PromptPreset[]>;
+  resetDefaultPrompts: () => Promise<PromptPreset[]>;
+
+  listSnapshots: (projectId: string, chapterId: string) => Promise<ChapterSnapshot[]>;
+  createSnapshot: (input: {
+    projectId: string;
+    chapterId: string;
+    title: string;
+    note: string;
+    content: string;
+  }) => Promise<ChapterSnapshot[]>;
+  deleteSnapshot: (
+    projectId: string,
+    chapterId: string,
+    snapshotId: string
+  ) => Promise<ChapterSnapshot[]>;
+}
+
+declare global {
+  interface Window {
+    inkforge?: InkForgeBridge;
+  }
+}
+
+export {};

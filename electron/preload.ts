@@ -1,0 +1,114 @@
+import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
+import type {
+  AiSettings,
+  ConnectionTestResult,
+  FetchModelsResult,
+  ModelProfile,
+  StreamChunkEvent,
+  StreamDoneEvent,
+  StreamErrorEvent,
+  StreamRequestInput,
+} from '../src/types/ai';
+import type {
+  ChapterSnapshot,
+  CreateProjectInput,
+  ExportFileInput,
+  ExportFileResult,
+  ImportedTextFile,
+  ProjectData,
+  ProjectSummary,
+} from '../src/types/models';
+import type { PromptPreset } from '../src/types/prompts';
+
+export interface AppInfo {
+  name: string;
+  version: string;
+  platform: string;
+  electronVersion: string;
+  userDataPath: string;
+}
+
+contextBridge.exposeInMainWorld('inkforge', {
+  getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke('app:getInfo'),
+  setWindowTheme: (mode: 'dark' | 'light' | 'sepia'): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('window:setTheme', mode),
+  getDiagnosticLogs: (limit?: number) => ipcRenderer.invoke('logs:list', limit),
+  writeDiagnosticLog: (
+    level: 'info' | 'warn' | 'error',
+    scope: string,
+    message: string,
+    meta?: Record<string, unknown> | string
+  ): Promise<{ ok: boolean }> => ipcRenderer.invoke('logs:write', level, scope, message, meta),
+  clearDiagnosticLogs: (): Promise<{ ok: boolean }> => ipcRenderer.invoke('logs:clear'),
+  openLogsDir: (): Promise<string> => ipcRenderer.invoke('logs:openDir'),
+  getDiagnosticBundleText: (): Promise<string> => ipcRenderer.invoke('logs:getBundleText'),
+  exportDiagnosticLogs: (): Promise<ExportFileResult> => ipcRenderer.invoke('logs:exportBundle'),
+  openDataDir: (): Promise<string> => ipcRenderer.invoke('storage:openDataDir'),
+  listProjects: (): Promise<ProjectSummary[]> => ipcRenderer.invoke('storage:listProjects'),
+  loadProject: (id: string): Promise<ProjectData> => ipcRenderer.invoke('storage:loadProject', id),
+  createProject: (input: CreateProjectInput): Promise<ProjectData> =>
+    ipcRenderer.invoke('storage:createProject', input),
+  saveProject: (project: ProjectData): Promise<ProjectSummary> =>
+    ipcRenderer.invoke('storage:saveProject', project),
+  deleteProject: (id: string): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke('storage:deleteProject', id),
+  importTextFile: (): Promise<ImportedTextFile | null> =>
+    ipcRenderer.invoke('storage:importTextFile'),
+  exportFile: (input: ExportFileInput): Promise<ExportFileResult> =>
+    ipcRenderer.invoke('storage:exportFile', input),
+
+  // Multi-model AI & SSE streaming
+  getAiSettings: (): Promise<AiSettings> => ipcRenderer.invoke('ai:getSettings'),
+  saveAiSettings: (settings: AiSettings): Promise<AiSettings> =>
+    ipcRenderer.invoke('ai:saveSettings', settings),
+  fetchModels: (profile: ModelProfile): Promise<FetchModelsResult> =>
+    ipcRenderer.invoke('ai:fetchModels', profile),
+  testModelConnection: (profile: ModelProfile): Promise<ConnectionTestResult> =>
+    ipcRenderer.invoke('ai:testConnection', profile),
+  startAiStream: (
+    input: StreamRequestInput
+  ): Promise<{ started: boolean; profileName?: string; model?: string }> =>
+    ipcRenderer.invoke('ai:startStream', input),
+  cancelAiStream: (requestId: string): Promise<{ canceled: boolean }> =>
+    ipcRenderer.invoke('ai:cancelStream', requestId),
+
+  onAiStreamChunk: (handler: (ev: StreamChunkEvent) => void): (() => void) => {
+    const listener = (_e: IpcRendererEvent, payload: StreamChunkEvent) => handler(payload);
+    ipcRenderer.on('ai:streamChunk', listener);
+    return () => ipcRenderer.removeListener('ai:streamChunk', listener);
+  },
+  onAiStreamDone: (handler: (ev: StreamDoneEvent) => void): (() => void) => {
+    const listener = (_e: IpcRendererEvent, payload: StreamDoneEvent) => handler(payload);
+    ipcRenderer.on('ai:streamDone', listener);
+    return () => ipcRenderer.removeListener('ai:streamDone', listener);
+  },
+  onAiStreamError: (handler: (ev: StreamErrorEvent) => void): (() => void) => {
+    const listener = (_e: IpcRendererEvent, payload: StreamErrorEvent) => handler(payload);
+    ipcRenderer.on('ai:streamError', listener);
+    return () => ipcRenderer.removeListener('ai:streamError', listener);
+  },
+
+  // Prompt presets
+  listPrompts: (): Promise<PromptPreset[]> => ipcRenderer.invoke('prompts:list'),
+  savePrompts: (presets: PromptPreset[]): Promise<PromptPreset[]> =>
+    ipcRenderer.invoke('prompts:save', presets),
+  resetDefaultPrompts: (): Promise<PromptPreset[]> =>
+    ipcRenderer.invoke('prompts:resetDefaults'),
+
+  // Chapter snapshots
+  listSnapshots: (projectId: string, chapterId: string): Promise<ChapterSnapshot[]> =>
+    ipcRenderer.invoke('snapshots:list', projectId, chapterId),
+  createSnapshot: (input: {
+    projectId: string;
+    chapterId: string;
+    title: string;
+    note: string;
+    content: string;
+  }): Promise<ChapterSnapshot[]> => ipcRenderer.invoke('snapshots:create', input),
+  deleteSnapshot: (
+    projectId: string,
+    chapterId: string,
+    snapshotId: string
+  ): Promise<ChapterSnapshot[]> =>
+    ipcRenderer.invoke('snapshots:delete', projectId, chapterId, snapshotId),
+});

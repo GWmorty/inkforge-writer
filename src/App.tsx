@@ -1,0 +1,2687 @@
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  BookMarked,
+  BookOpen,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Download,
+  Feather,
+  FilePlus2,
+  FileText,
+  FileUp,
+  FolderOpen,
+  FolderPlus,
+  GitFork,
+  HardDrive,
+  History,
+  ListChecks,
+  ListTree,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  PanelLeft,
+  PanelRight,
+  Pencil,
+  Save,
+  Settings,
+  Sparkles,
+  Trash2,
+  Type,
+  Undo2,
+  Users,
+  Wand2,
+} from 'lucide-react';
+import {
+  AiStreamPanel,
+  type EditorSelection,
+  type PendingAiTrigger,
+} from './components/AiStreamPanel';
+import { AutoResizeTextarea } from './components/AutoResizeTextarea';
+import { BookOutlineHub } from './components/BookOutlineHub';
+import { BookWizardModal } from './components/BookWizard/BookWizardModal';
+import {
+  ChapterBeatsPanel,
+  type BatchChapterCandidate,
+} from './components/ChapterBeats/ChapterBeatsPanel';
+import { ExportDialog } from './components/ExportDialog';
+import { ProjectDialog, type WizardDraftBannerInfo } from './components/ProjectDialog';
+import {
+  SettingsCenterDialog,
+  type SettingsCenterTab,
+} from './components/SettingsCenterDialog';
+import { SnapshotDialog } from './components/SnapshotDialog';
+import {
+  StoryBibleModal,
+  type StoryBibleTab,
+} from './components/StoryBible/StoryBibleModal';
+import { TrashDialog } from './components/TrashDialog';
+import { WorldMemoryHub } from './components/WorldMemoryHub';
+import { getProviderPreset, type AiSettings } from './types/ai';
+import type { BookBible, StoryFact, WizardDraftState } from './types/bookCreation';
+import type { AppInfo } from './types/electron';
+import {
+  createDefaultPromptPresets,
+  mergeMissingBuiltInPrompts,
+  type PromptPreset,
+  type WritingActionKind,
+} from './types/prompts';
+import {
+  countTextWords,
+  PROJECT_KIND_LABELS,
+  type Chapter,
+  type CharacterRelation,
+  type CharacterStateMilestone,
+  type CreateProjectInput,
+  type ForeshadowItem,
+  type LoreEntry,
+  type OutlineBeat,
+  type ProjectData,
+  type ProjectKind,
+  type ProjectSummary,
+  type ReferenceText,
+  type StoryArcNode,
+  type StoryBrief,
+  type StyleGuardConfig,
+  type Volume,
+} from './types/models';
+import {
+  getBackgroundJobsSnapshot,
+  subscribeBackgroundJobs,
+  type ProjectPatchApplier,
+} from './utils/backgroundJobs';
+import {
+  computeActualLatestChapterNum,
+  detectMaxChapterNumberInText,
+  detectProjectLatestChapterNumber,
+} from './utils/bookAnalyzer';
+import {
+  buildProjectFromWizardDraft,
+  clearWizardDraft,
+  ensureProjectBookBible,
+  formatChapterDisplayTitle,
+  loadWizardDraft,
+  syncBookBibleToProject,
+} from './utils/briefBuilder';
+
+type ThemeMode = 'dark' | 'light' | 'sepia';
+type FontStyle = 'serif' | 'sans';
+type RightTab = 'ai' | 'beats' | 'outline_hub' | 'world_hub';
+type SaveState = 'saved' | 'dirty' | 'saving' | 'error';
+
+const FONT_SIZES = [15, 16.5, 18, 20];
+const WORD_GOALS = [1000, 2000, 3000, 4000];
+
+function readLocalPref<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function makeLocalId(prefix: string): string {
+  return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+}
+
+function formatTime(iso?: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString('zh-CN', { hour12: false });
+}
+
+function KindBadgeIcon({ kind }: { kind: ProjectKind }) {
+  if (kind === 'novel') return <BookOpen size={13} />;
+  if (kind === 'fanfic') return <GitFork size={13} />;
+  return <FileText size={13} />;
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<ThemeMode>(() =>
+    readLocalPref<ThemeMode>('inkforge.theme', 'dark')
+  );
+  const [fontSize, setFontSize] = useState<number>(() =>
+    readLocalPref<number>('inkforge.fontSize', 16.5)
+  );
+  const [fontStyle, setFontStyle] = useState<FontStyle>(() =>
+    readLocalPref<FontStyle>('inkforge.fontStyle', 'serif')
+  );
+  const [wordGoal, setWordGoal] = useState<number>(() =>
+    readLocalPref<number>('inkforge.wordGoal', 2000)
+  );
+  const [showLeft, setShowLeft] = useState(true);
+  const [showRight, setShowRight] = useState(true);
+  const [rightTab, setRightTab] = useState<RightTab>('ai');
+  const [showChapterNotes, setShowChapterNotes] = useState(false);
+  const [snapshotDialogOpen, setSnapshotDialogOpen] = useState(false);
+  const [trashDialogOpen, setTrashDialogOpen] = useState(false);
+  const [aiWritingBusyLabel, setAiWritingBusyLabel] = useState<string | null>(null);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardResumeDraft, setWizardResumeDraft] = useState(false);
+  const [wizardDraftInfo, setWizardDraftInfo] = useState<WizardDraftBannerInfo | null>(() => {
+    const saved = loadWizardDraft();
+    if (!saved) return null;
+    const title =
+      saved.titleOptions.find((t) => t.id === saved.selectedTitleId)?.name ||
+      saved.titleOptions[0]?.name ||
+      undefined;
+    return { step: saved.step, title, updatedAt: saved.updatedAt };
+  });
+  const [storyBibleOpen, setStoryBibleOpen] = useState(false);
+  const [storyBibleTab, setStoryBibleTab] = useState<StoryBibleTab>('profile');
+  const [batchModalRequestNonce, setBatchModalRequestNonce] = useState(0);
+  const [outlineTabRequestNonce, setOutlineTabRequestNonce] = useState(0);
+
+  const refreshWizardDraftInfo = useCallback(() => {
+    const saved = loadWizardDraft();
+    if (!saved) {
+      setWizardDraftInfo(null);
+      return;
+    }
+    const title =
+      saved.titleOptions.find((t) => t.id === saved.selectedTitleId)?.name ||
+      saved.titleOptions[0]?.name ||
+      undefined;
+    setWizardDraftInfo({ step: saved.step, title, updatedAt: saved.updatedAt });
+  }, []);
+
+  const allBgJobs = useSyncExternalStore(subscribeBackgroundJobs, getBackgroundJobsSnapshot);
+  const runningBgJobs = useMemo(
+    () => allBgJobs.filter((j) => j.running),
+    [allBgJobs]
+  );
+
+  const [appInfo, setAppInfo] = useState<AppInfo | null>(null);
+  const [projects, setProjects] = useState<ProjectSummary[]>([]);
+  const [project, setProject] = useState<ProjectData | null>(null);
+  const [aiSettings, setAiSettings] = useState<AiSettings>({
+    profiles: [],
+    activeProfileId: null,
+    analysisProfileId: null,
+  });
+  const [loading, setLoading] = useState(true);
+
+  const [saveState, setSaveState] = useState<SaveState>('saved');
+  const [lastSavedAt, setLastSavedAt] = useState<string>('');
+  const [toast, setToast] = useState<{ id: number; text: string } | null>(null);
+
+  const [projectDialogOpen, setProjectDialogOpen] = useState(false);
+  const [exportDialogOpen, setExportDialogOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsTab, setSettingsTab] = useState<SettingsCenterTab>('models');
+  const [fileMenuOpen, setFileMenuOpen] = useState(false);
+  const fileMenuRef = useRef<HTMLDivElement | null>(null);
+  const [promptPresets, setPromptPresets] = useState<PromptPreset[]>(() =>
+    createDefaultPromptPresets()
+  );
+
+  const openSettingsCenter = useCallback((tab: SettingsCenterTab) => {
+    setSettingsTab(tab);
+    setSettingsOpen(true);
+  }, []);
+
+  useEffect(() => {
+    if (!fileMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (fileMenuRef.current && !fileMenuRef.current.contains(e.target as Node)) {
+        setFileMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setFileMenuOpen(false);
+    };
+    window.addEventListener('mousedown', onPointerDown);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('mousedown', onPointerDown);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [fileMenuOpen]);
+  const [editorSelection, setEditorSelection] = useState<EditorSelection | null>(null);
+  const [cursorOffset, setCursorOffset] = useState<number>(0);
+  const [pendingAiTrigger, setPendingAiTrigger] = useState<PendingAiTrigger | null>(null);
+  const [lastAiUndo, setLastAiUndo] = useState<{ chapterId: string; prevContent: string } | null>(
+    null
+  );
+
+  const editorRef = useRef<HTMLTextAreaElement | null>(null);
+  const [editingVolumeId, setEditingVolumeId] = useState<string | null>(null);
+  const [editingVolumeTitle, setEditingVolumeTitle] = useState('');
+
+  const dirtyRef = useRef(false);
+  const latestProjectRef = useRef<ProjectData | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string) => {
+    setToast({ id: Date.now() + Math.random(), text: msg });
+  }, []);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 2600);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    const schemeMeta = document.querySelector('meta[name="color-scheme"]');
+    if (schemeMeta) {
+      schemeMeta.setAttribute('content', theme === 'dark' ? 'dark' : 'light');
+    }
+    void window.inkforge?.setWindowTheme(theme);
+    try {
+      localStorage.setItem('inkforge.theme', JSON.stringify(theme));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [theme]);
+
+  // Capture renderer errors into local diagnostic logs + tag platform class for Windows titlebar overlay
+  useEffect(() => {
+    const onErr = (ev: ErrorEvent) => {
+      void window.inkforge?.writeDiagnosticLog('error', 'renderer', ev.message || 'Window error', {
+        source: ev.filename,
+        line: ev.lineno,
+      });
+    };
+    const onRej = (ev: PromiseRejectionEvent) => {
+      void window.inkforge?.writeDiagnosticLog('error', 'renderer', 'Unhandled rejection', {
+        reason: String(ev.reason),
+      });
+    };
+    window.addEventListener('error', onErr);
+    window.addEventListener('unhandledrejection', onRej);
+    return () => {
+      window.removeEventListener('error', onErr);
+      window.removeEventListener('unhandledrejection', onRej);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (appInfo?.platform === 'win32' || appInfo?.platform === 'linux') {
+      document.body.classList.add('has-titlebar-overlay');
+    } else {
+      document.body.classList.remove('has-titlebar-overlay');
+    }
+  }, [appInfo?.platform]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('inkforge.fontSize', JSON.stringify(fontSize));
+      localStorage.setItem('inkforge.fontStyle', JSON.stringify(fontStyle));
+      localStorage.setItem('inkforge.wordGoal', JSON.stringify(wordGoal));
+    } catch {
+      // Ignore storage errors
+    }
+  }, [fontSize, fontStyle, wordGoal]);
+
+  const persistProjectNow = useCallback(async (proj: ProjectData) => {
+    if (!window.inkforge) {
+      setSaveState('saved');
+      setLastSavedAt(new Date().toISOString());
+      return;
+    }
+    setSaveState('saving');
+    try {
+      const summary = await window.inkforge.saveProject(proj);
+      dirtyRef.current = false;
+      setSaveState('saved');
+      setLastSavedAt(summary.updatedAt);
+      setProjects((prev) => {
+        const exists = prev.some((p) => p.id === summary.id);
+        const next = exists
+          ? prev.map((p) => (p.id === summary.id ? summary : p))
+          : [summary, ...prev];
+        return [...next].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+      });
+    } catch {
+      setSaveState('error');
+    }
+  }, []);
+
+  const scheduleAutoSave = useCallback(
+    (nextProject: ProjectData) => {
+      latestProjectRef.current = nextProject;
+      dirtyRef.current = true;
+      setSaveState('dirty');
+      if (saveTimerRef.current) {
+        window.clearTimeout(saveTimerRef.current);
+      }
+      saveTimerRef.current = window.setTimeout(() => {
+        if (latestProjectRef.current) {
+          void persistProjectNow(latestProjectRef.current);
+        }
+      }, 500);
+    },
+    [persistProjectNow]
+  );
+
+  const flushPendingSave = useCallback(async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    if (dirtyRef.current && latestProjectRef.current) {
+      await persistProjectNow(latestProjectRef.current);
+    }
+  }, [persistProjectNow]);
+
+  const mutateProject = useCallback(
+    (updater: (prev: ProjectData) => ProjectData) => {
+      setProject((prev) => {
+        if (!prev) return prev;
+        const next = updater(prev);
+        scheduleAutoSave(next);
+        return next;
+      });
+    },
+    [scheduleAutoSave]
+  );
+
+  // Initial load from Electron local storage
+  useEffect(() => {
+    let cancelled = false;
+    async function bootstrap() {
+      try {
+        if (window.inkforge) {
+          const [info, list, loadedAiSettings, loadedPrompts] = await Promise.all([
+            window.inkforge.getAppInfo(),
+            window.inkforge.listProjects(),
+            window.inkforge.getAiSettings(),
+            window.inkforge.listPrompts(),
+          ]);
+          if (cancelled) return;
+          setAppInfo(info);
+          setProjects(list);
+          setAiSettings(loadedAiSettings);
+          setPromptPresets(mergeMissingBuiltInPrompts(loadedPrompts));
+          if (list.length > 0) {
+            const loaded = await window.inkforge.loadProject(list[0].id);
+            if (!cancelled) {
+              setProject(loaded);
+              latestProjectRef.current = loaded;
+              setLastSavedAt(loaded.updatedAt);
+              setRightTab(loaded.kind === 'fanfic' ? 'outline_hub' : 'ai');
+            }
+          }
+        }
+      } finally {
+        if (!cancelled) setLoading(false);
+      }
+    }
+    void bootstrap();
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Global shortcuts: Ctrl+S save, Ctrl+Shift+S quick snapshot, Ctrl+\ focus mode
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        const curProj = latestProjectRef.current;
+        const curCh =
+          curProj?.chapters.find((c) => c.id === curProj.activeChapterId) ??
+          curProj?.chapters[0];
+        if (curProj && curCh && window.inkforge) {
+          void window.inkforge
+            .createSnapshot({
+              projectId: curProj.id,
+              chapterId: curCh.id,
+              title: curCh.title,
+              note: '快捷键快照 (Ctrl+Shift+S)',
+              content: curCh.content,
+            })
+            .then(() => showToast('已保存章节快照（点击「快照」可随时回退）'));
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        if (latestProjectRef.current) {
+          void persistProjectNow(latestProjectRef.current).then(() => {
+            showToast('已保存到本地');
+          });
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && e.key === '\\') {
+        e.preventDefault();
+        setShowLeft((prevLeft) => {
+          const next = !prevLeft;
+          setShowRight(next);
+          return next;
+        });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [persistProjectNow, showToast]);
+
+  // Keep rightTab valid when project kind changes
+  useEffect(() => {
+    if (!project) return;
+    if (project.kind === 'article' && rightTab === 'world_hub') {
+      setRightTab('ai');
+    }
+  }, [project, rightTab]);
+
+  const sortedVolumes = useMemo(() => {
+    if (!project) return [];
+    return [...project.volumes].sort((a, b) => a.order - b.order);
+  }, [project]);
+
+  const activeChapter = useMemo(() => {
+    if (!project || project.chapters.length === 0) return null;
+    return (
+      project.chapters.find((c) => c.id === project.activeChapterId) ??
+      project.chapters[0]
+    );
+  }, [project]);
+
+  const activeWordStats = useMemo(
+    () => countTextWords(activeChapter?.content ?? ''),
+    [activeChapter?.content]
+  );
+
+  const totalBookWords = useMemo(() => {
+    if (!project) return 0;
+    return project.chapters.reduce((sum, ch) => sum + countTextWords(ch.content).total, 0);
+  }, [project]);
+
+  // Project management handlers
+  const handleSelectProject = async (id: string) => {
+    if (!window.inkforge || project?.id === id) return;
+    await flushPendingSave();
+    const loaded = await window.inkforge.loadProject(id);
+    setProject(loaded);
+    latestProjectRef.current = loaded;
+    dirtyRef.current = false;
+    setSaveState('saved');
+    setLastSavedAt(loaded.updatedAt);
+    setRightTab(loaded.kind === 'fanfic' ? 'outline_hub' : 'ai');
+    showToast(`已切换作品：${loaded.title}`);
+  };
+
+  const handleCreateProject = async (input: CreateProjectInput) => {
+    if (!window.inkforge) return;
+    await flushPendingSave();
+    const created = await window.inkforge.createProject(input);
+    const list = await window.inkforge.listProjects();
+    setProjects(list);
+    setProject(created);
+    latestProjectRef.current = created;
+    dirtyRef.current = false;
+    setSaveState('saved');
+    setLastSavedAt(created.updatedAt);
+    setRightTab(created.kind === 'fanfic' ? 'outline_hub' : 'ai');
+    showToast(`已创建新作品：${created.title}`);
+  };
+
+  const handleDeleteProject = async (id: string) => {
+    if (!window.inkforge) return;
+    await window.inkforge.deleteProject(id);
+    const list = await window.inkforge.listProjects();
+    setProjects(list);
+    if (project?.id === id) {
+      if (list.length > 0) {
+        const nextLoaded = await window.inkforge.loadProject(list[0].id);
+        setProject(nextLoaded);
+        latestProjectRef.current = nextLoaded;
+      } else {
+        setProject(null);
+        latestProjectRef.current = null;
+      }
+    }
+    showToast('作品已从本地删除');
+  };
+
+  // Volume & Chapter CRUD
+  const handleAddVolume = () => {
+    mutateProject((prev) => {
+      const nextOrder = prev.volumes.length;
+      const newVol: Volume = {
+        id: makeLocalId('vol'),
+        title: `第 ${nextOrder + 1} 卷`,
+        order: nextOrder,
+        collapsed: false,
+      };
+      return {
+        ...prev,
+        volumes: [...prev.volumes, newVol],
+      };
+    });
+    showToast('已新建分卷');
+  };
+
+  const handleToggleVolume = (volId: string) => {
+    mutateProject((prev) => ({
+      ...prev,
+      volumes: prev.volumes.map((v) =>
+        v.id === volId ? { ...v, collapsed: !v.collapsed } : v
+      ),
+    }));
+  };
+
+  const handleCommitVolumeRename = (volId: string) => {
+    const trimmed = editingVolumeTitle.trim();
+    if (trimmed) {
+      mutateProject((prev) => ({
+        ...prev,
+        volumes: prev.volumes.map((v) => (v.id === volId ? { ...v, title: trimmed } : v)),
+      }));
+    }
+    setEditingVolumeId(null);
+  };
+
+  const handleDeleteVolume = (volId: string) => {
+    if (!project || project.volumes.length <= 1) {
+      showToast('至少需要保留一个分卷');
+      return;
+    }
+    const fallbackVol = sortedVolumes.find((v) => v.id !== volId);
+    if (!fallbackVol) return;
+
+    mutateProject((prev) => {
+      const remainingVols = prev.volumes
+        .filter((v) => v.id !== volId)
+        .map((v, idx) => ({ ...v, order: idx }));
+      const movedChapters = prev.chapters.map((ch) =>
+        ch.volumeId === volId ? { ...ch, volumeId: fallbackVol.id } : ch
+      );
+      return {
+        ...prev,
+        volumes: remainingVols,
+        chapters: movedChapters,
+      };
+    });
+    showToast('分卷已删除，卷内章节已移至相邻分卷');
+  };
+
+  const handleAddChapter = (volumeId: string, preset?: { title: string; content: string }) => {
+    const now = new Date().toISOString();
+    const newId = makeLocalId('ch');
+
+    mutateProject((prev) => {
+      const siblings = prev.chapters.filter((c) => c.volumeId === volumeId);
+      const nextNum = prev.chapters.length + 1;
+      const defaultTitle =
+        prev.kind === 'article' ? `未命名文章 ${nextNum}` : `第 ${nextNum} 章`;
+      const newChapter: Chapter = {
+        id: newId,
+        volumeId,
+        title: preset?.title || defaultTitle,
+        content: preset?.content ?? '',
+        summary: '',
+        notes: '',
+        order: siblings.length,
+        createdAt: now,
+        updatedAt: now,
+      };
+      return {
+        ...prev,
+        chapters: [...prev.chapters, newChapter],
+        activeChapterId: newId,
+      };
+    });
+  };
+
+  const handleUpdateActiveChapter = (patch: Partial<Chapter>) => {
+    if (!activeChapter) return;
+    const now = new Date().toISOString();
+    mutateProject((prev) => ({
+      ...prev,
+      chapters: prev.chapters.map((c) =>
+        c.id === activeChapter.id ? { ...c, ...patch, updatedAt: now } : c
+      ),
+    }));
+  };
+
+  const handleMoveChapter = (chapterId: string, direction: -1 | 1) => {
+    mutateProject((prev) => {
+      const target = prev.chapters.find((c) => c.id === chapterId);
+      if (!target) return prev;
+
+      const siblings = prev.chapters
+        .filter((c) => c.volumeId === target.volumeId)
+        .sort((a, b) => a.order - b.order);
+
+      const idx = siblings.findIndex((c) => c.id === chapterId);
+      const swapIdx = idx + direction;
+      if (swapIdx < 0 || swapIdx >= siblings.length) return prev;
+
+      const reordered = [...siblings];
+      [reordered[idx], reordered[swapIdx]] = [reordered[swapIdx], reordered[idx]];
+      const orderMap = new Map(reordered.map((ch, i) => [ch.id, i]));
+
+      return {
+        ...prev,
+        chapters: prev.chapters.map((c) =>
+          orderMap.has(c.id) ? { ...c, order: orderMap.get(c.id)! } : c
+        ),
+      };
+    });
+  };
+
+  const handleDeleteChapter = (chapterId: string) => {
+    if (!project || project.chapters.length <= 1) {
+      showToast('作品至少保留一篇正文');
+      return;
+    }
+    const target = project.chapters.find((c) => c.id === chapterId);
+    if (!target) return;
+
+    const now = new Date().toISOString();
+    const deletedNum = detectMaxChapterNumberInText(target.title);
+    let syncedLatestNum = 0;
+
+    mutateProject((prev) => {
+      const idx = prev.chapters.findIndex((c) => c.id === chapterId);
+      const remaining = prev.chapters.filter((c) => c.id !== chapterId);
+      const nextActive =
+        prev.activeChapterId === chapterId
+          ? remaining[Math.min(Math.max(0, idx - 1), remaining.length - 1)]?.id ??
+            remaining[0]?.id
+          : prev.activeChapterId;
+
+      const remainingHasSameNum =
+        deletedNum > 0 &&
+        remaining.some((c) => detectMaxChapterNumberInText(c.title) === deletedNum);
+
+      // Roll back matching outline beat to 'pending' so AI knows it needs to be written again
+      const nextOutline = prev.outline.map((b) => {
+        const linkedMatch = b.linkedChapterId === chapterId;
+        const numMatch =
+          deletedNum > 0 &&
+          b.chapterNum === deletedNum &&
+          !remainingHasSameNum &&
+          b.status === 'written';
+        if (linkedMatch || numMatch) {
+          return {
+            ...b,
+            status: 'pending' as const,
+            linkedChapterId: undefined,
+            updatedAt: now,
+          };
+        }
+        return b;
+      });
+
+      const actualLatest =
+        computeActualLatestChapterNum(remaining, prev.references) || remaining.length;
+      syncedLatestNum = actualLatest;
+
+      const nextBrief = prev.storyBrief
+        ? {
+            ...prev.storyBrief,
+            latestChapterNum: actualLatest,
+            updatedAt: now,
+          }
+        : undefined;
+
+      const nextTrash = [
+        { ...target, deletedAt: now },
+        ...(prev.deletedChapters ?? []).filter((d) => d.id !== target.id),
+      ].slice(0, 30);
+
+      return {
+        ...prev,
+        chapters: remaining,
+        deletedChapters: nextTrash,
+        activeChapterId: nextActive,
+        outline: nextOutline,
+        storyBrief: nextBrief,
+      };
+    });
+
+    showToast(
+      `已移入回收站「${target.title}」，最新进度已回退至第 ${syncedLatestNum} 章（可在左下角恢复）`
+    );
+  };
+
+  const handleRestoreDeletedChapter = (deletedId: string) => {
+    const now = new Date().toISOString();
+    let restoredTitle = '';
+
+    mutateProject((prev) => {
+      const trash = prev.deletedChapters ?? [];
+      const found = trash.find((d) => d.id === deletedId);
+      if (!found) return prev;
+      restoredTitle = found.title;
+
+      const { deletedAt: _deletedAt, ...chapterData } = found;
+      const volExists = prev.volumes.some((v) => v.id === chapterData.volumeId);
+      const targetVolId = volExists
+        ? chapterData.volumeId
+        : prev.volumes[prev.volumes.length - 1]?.id ?? prev.volumes[0]?.id ?? '';
+      const siblings = prev.chapters.filter((c) => c.volumeId === targetVolId);
+      const restoredChapter: Chapter = {
+        ...chapterData,
+        volumeId: targetVolId,
+        order: siblings.length,
+        updatedAt: now,
+      };
+
+      const nextChapters = [...prev.chapters, restoredChapter];
+      const restoredNum = detectMaxChapterNumberInText(restoredChapter.title);
+      const nextOutline = prev.outline.map((b) =>
+        restoredNum > 0 && b.chapterNum === restoredNum && b.status !== 'written'
+          ? { ...b, status: 'written' as const, linkedChapterId: restoredChapter.id, updatedAt: now }
+          : b
+      );
+
+      const actualLatest =
+        computeActualLatestChapterNum(nextChapters, prev.references) || nextChapters.length;
+
+      const nextBrief = prev.storyBrief
+        ? {
+            ...prev.storyBrief,
+            latestChapterNum: actualLatest,
+            updatedAt: now,
+          }
+        : undefined;
+
+      return {
+        ...prev,
+        chapters: nextChapters,
+        deletedChapters: trash.filter((d) => d.id !== deletedId),
+        activeChapterId: restoredChapter.id,
+        outline: nextOutline,
+        storyBrief: nextBrief,
+      };
+    });
+
+    if (restoredTitle) {
+      showToast(`已从回收站恢复「${restoredTitle}」`);
+    }
+  };
+
+  const handlePermanentDeleteChapter = (deletedId: string) => {
+    mutateProject((prev) => ({
+      ...prev,
+      deletedChapters: (prev.deletedChapters ?? []).filter((d) => d.id !== deletedId),
+    }));
+    showToast('已从回收站彻底删除');
+  };
+
+  const handleEmptyTrash = () => {
+    mutateProject((prev) => ({
+      ...prev,
+      deletedChapters: [],
+    }));
+    showToast('已清空章节回收站');
+  };
+
+  // Import & Export handlers
+  const handleImportAsChapter = async () => {
+    if (!window.inkforge || !project) return;
+    const imported = await window.inkforge.importTextFile();
+    if (!imported) return;
+    const targetVolId = activeChapter?.volumeId ?? sortedVolumes[0]?.id;
+    if (!targetVolId) return;
+    handleAddChapter(targetVolId, {
+      title: imported.title,
+      content: imported.content,
+    });
+    showToast(`已导入：${imported.fileName}`);
+  };
+
+  const handleImportAsReference = async () => {
+    if (!window.inkforge || !project) return;
+    const imported = await window.inkforge.importTextFile();
+    if (!imported) return;
+    handleAddReference(imported.title, imported.content, imported.fileName);
+    setRightTab('outline_hub');
+    setShowRight(true);
+    showToast(`已投喂参考原文：${imported.fileName}`);
+  };
+
+  const handleAddReference = (
+    title: string,
+    content: string,
+    sourceFileName?: string
+  ) => {
+    const now = new Date().toISOString();
+    const entry: ReferenceText = {
+      id: makeLocalId('ref'),
+      title,
+      sourceFileName,
+      content,
+      createdAt: now,
+      updatedAt: now,
+    };
+    mutateProject((prev) => ({
+      ...prev,
+      references: [entry, ...prev.references],
+    }));
+  };
+
+  const handleUpdateReference = (id: string, patch: Partial<ReferenceText>) => {
+    const now = new Date().toISOString();
+    mutateProject((prev) => ({
+      ...prev,
+      references: prev.references.map((r) =>
+        r.id === id ? { ...r, ...patch, updatedAt: now } : r
+      ),
+    }));
+  };
+
+  const handleDeleteReference = (id: string) => {
+    mutateProject((prev) => ({
+      ...prev,
+      references: prev.references.filter((r) => r.id !== id),
+    }));
+    showToast('已删除参考原文');
+  };
+
+  // Step 5: Lorebook, Foreshadow, Chapter Summary, and Reference Analysis handlers
+  const handleAddLore = (entry: Omit<LoreEntry, 'id' | 'updatedAt'>) => {
+    const now = new Date().toISOString();
+    mutateProject((prev) => ({
+      ...prev,
+      lore: [
+        {
+          ...entry,
+          id: makeLocalId('lore'),
+          updatedAt: now,
+        },
+        ...prev.lore,
+      ],
+    }));
+    showToast(`已添加设定：${entry.name}`);
+  };
+
+  const handleUpdateLore = (id: string, patch: Partial<LoreEntry>) => {
+    const now = new Date().toISOString();
+    mutateProject((prev) => ({
+      ...prev,
+      lore: prev.lore.map((item) =>
+        item.id === id ? { ...item, ...patch, updatedAt: now } : item
+      ),
+    }));
+  };
+
+  const handleDeleteLore = (id: string) => {
+    mutateProject((prev) => ({
+      ...prev,
+      lore: prev.lore.filter((item) => item.id !== id),
+    }));
+    showToast('已删除设定词条');
+  };
+
+  const handleAddForeshadow = (title: string, detail: string, chapterId?: string) => {
+    const now = new Date().toISOString();
+    mutateProject((prev) => ({
+      ...prev,
+      foreshadows: [
+        {
+          id: makeLocalId('fs'),
+          title,
+          detail,
+          chapterId,
+          resolved: false,
+          updatedAt: now,
+        },
+        ...prev.foreshadows,
+      ],
+    }));
+    showToast('已记录伏笔');
+  };
+
+  const handleUpdateForeshadow = (id: string, patch: Partial<ForeshadowItem>) => {
+    const now = new Date().toISOString();
+    mutateProject((prev) => ({
+      ...prev,
+      foreshadows: prev.foreshadows.map((f) =>
+        f.id === id ? { ...f, ...patch, updatedAt: now } : f
+      ),
+    }));
+  };
+
+  const handleDeleteForeshadow = (id: string) => {
+    mutateProject((prev) => ({
+      ...prev,
+      foreshadows: prev.foreshadows.filter((f) => f.id !== id),
+    }));
+    showToast('已删除伏笔');
+  };
+
+  const handleUpdateChapterSummary = useCallback(
+    (chapterId: string, summary: string) => {
+      const now = new Date().toISOString();
+      mutateProject((prev) => ({
+        ...prev,
+        chapters: prev.chapters.map((c) =>
+          c.id === chapterId ? { ...c, summary, updatedAt: now } : c
+        ),
+      }));
+    },
+    [mutateProject]
+  );
+
+  const applyBackgroundProjectPatch = useCallback<ProjectPatchApplier>(
+    async (targetProjectId, mutator, toastMessage) => {
+      if (latestProjectRef.current?.id === targetProjectId) {
+        mutateProject(mutator);
+        showToast(toastMessage);
+        return;
+      }
+      if (!window.inkforge) return;
+      try {
+        const diskProject = await window.inkforge.loadProject(targetProjectId);
+        const patched = mutator(diskProject);
+        const summary = await window.inkforge.saveProject(patched);
+        setProjects((prev) => {
+          const exists = prev.some((p) => p.id === summary.id);
+          const next = exists
+            ? prev.map((p) => (p.id === summary.id ? summary : p))
+            : [summary, ...prev];
+          return [...next].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+        });
+        showToast(`后台完成 · ${toastMessage}`);
+      } catch {
+        showToast('后台任务保存失败，请切回对应作品查看');
+      }
+    },
+    [mutateProject, showToast]
+  );
+
+  const handleUpdateStoryBrief = useCallback(
+    (patch: Partial<StoryBrief>) => {
+      const now = new Date().toISOString();
+      mutateProject((prev) => ({
+        ...prev,
+        storyBrief: {
+          overview: patch.overview ?? prev.storyBrief?.overview ?? '',
+          currentPath: patch.currentPath ?? prev.storyBrief?.currentPath ?? '',
+          keyConflicts: patch.keyConflicts ?? prev.storyBrief?.keyConflicts ?? '',
+          latestChapterNum:
+            patch.latestChapterNum ?? prev.storyBrief?.latestChapterNum ?? prev.chapters.length,
+          updatedAt: now,
+        },
+      }));
+    },
+    [mutateProject]
+  );
+
+  const handleUpdateOutline = useCallback(
+    (nextOutline: OutlineBeat[]) => {
+      mutateProject((prev) => ({
+        ...prev,
+        outline: nextOutline,
+      }));
+    },
+    [mutateProject]
+  );
+
+  const handleUpdateStoryArcs = useCallback(
+    (nextArcs: StoryArcNode[]) => {
+      mutateProject((prev) => ({
+        ...prev,
+        storyArcs: nextArcs,
+      }));
+    },
+    [mutateProject]
+  );
+
+  const handleUpdateRelations = useCallback(
+    (nextRelations: CharacterRelation[]) => {
+      mutateProject((prev) => ({
+        ...prev,
+        relations: nextRelations,
+      }));
+    },
+    [mutateProject]
+  );
+
+  const handleUpdateStateTimeline = useCallback(
+    (nextTimeline: CharacterStateMilestone[]) => {
+      mutateProject((prev) => ({
+        ...prev,
+        stateTimeline: nextTimeline,
+      }));
+    },
+    [mutateProject]
+  );
+
+  const handleSaveStyleGuard = useCallback(
+    (nextGuard: StyleGuardConfig) => {
+      mutateProject((prev) => ({
+        ...prev,
+        styleGuard: nextGuard,
+      }));
+      showToast(
+        nextGuard.enabled
+          ? `去 AI 味配置已保存（黑名单 ${nextGuard.bannedPhrases.length} 词）`
+          : '已关闭自动去 AI 味约束'
+      );
+    },
+    [mutateProject, showToast]
+  );
+
+  const handleApplyCalibratedProject = useCallback(
+    (nextProject: ProjectData, explanation: string) => {
+      setProject(nextProject);
+      scheduleAutoSave(nextProject);
+      showToast(explanation);
+    },
+    [scheduleAutoSave, showToast]
+  );
+
+  const handleSplitImportChapters = useCallback(
+    (parts: Array<{ title: string; content: string }>, sourceTitle: string) => {
+      const now = new Date().toISOString();
+      const targetVolTitle = `原著 · ${sourceTitle}`;
+      let replacedEmpty = false;
+
+      mutateProject((prev) => {
+        // If project only has the initial blank placeholder chapter ("第一章 新的开始"), replace it cleanly!
+        const isOnlyBlankDefault =
+          prev.chapters.length === 1 && prev.chapters[0].content.trim().length === 0;
+
+        // Avoid duplicating if the exact same source was already split-imported
+        const existingSameVol = prev.volumes.find(
+          (v) => v.title === targetVolTitle || v.title === `原著导入 · ${sourceTitle}`
+        );
+
+        const volId = existingSameVol?.id ?? makeLocalId('vol');
+        const importedChapters: Chapter[] = parts.map((p, idx) => ({
+          id: makeLocalId('ch'),
+          volumeId: volId,
+          title: p.title,
+          content: p.content,
+          summary: '',
+          notes: '',
+          order: idx,
+          createdAt: now,
+          updatedAt: now,
+        }));
+        const lastCh = importedChapters[importedChapters.length - 1];
+
+        if (isOnlyBlankDefault) {
+          replacedEmpty = true;
+          return {
+            ...prev,
+            volumes: [
+              {
+                id: volId,
+                title: targetVolTitle,
+                order: 0,
+                collapsed: false,
+              },
+            ],
+            chapters: importedChapters,
+            activeChapterId: lastCh?.id ?? prev.activeChapterId,
+          };
+        }
+
+        if (existingSameVol) {
+          return {
+            ...prev,
+            volumes: prev.volumes.map((v) =>
+              v.id === existingSameVol.id ? { ...v, title: targetVolTitle } : v
+            ),
+            chapters: [
+              ...prev.chapters.filter((c) => c.volumeId !== existingSameVol.id),
+              ...importedChapters,
+            ],
+            activeChapterId: lastCh?.id ?? prev.activeChapterId,
+          };
+        }
+
+        const newVol: Volume = {
+          id: volId,
+          title: targetVolTitle,
+          order: prev.volumes.length,
+          collapsed: false,
+        };
+        return {
+          ...prev,
+          volumes: [...prev.volumes, newVol],
+          chapters: [...prev.chapters, ...importedChapters],
+          activeChapterId: lastCh?.id ?? prev.activeChapterId,
+        };
+      });
+      showToast(
+        replacedEmpty
+          ? `已导入 ${parts.length} 章原著并清除默认空白章，已定位到最新一章`
+          : `已同步 ${parts.length} 章原著到左侧目录，并定位到最新一章`
+      );
+    },
+    [mutateProject, showToast]
+  );
+
+  const handleWriteFromBeat = (beat: OutlineBeat) => {
+    setRightTab('ai');
+    setShowRight(true);
+    setPendingAiTrigger({
+      nonce: Date.now(),
+      action: 'continue',
+      presetId: project?.kind === 'fanfic' ? 'preset-fanfic-continue' : 'preset-novel-continue',
+      continueMode: 'next_chapter',
+      outlineBeatId: beat.id,
+      instruction: `严格按「第 ${beat.chapterNum} 章 · ${beat.title}」大纲推进剧情：${beat.goal}`,
+      autoRun: false,
+    });
+    showToast(`已锁定第 ${beat.chapterNum} 章大纲，点击「生成第 ${beat.chapterNum} 章」即可开写`);
+  };
+
+  const handleApplyAsNewChapter = (
+    title: string,
+    content: string,
+    beatId?: string,
+    chapterNum?: number
+  ) => {
+    if (!project) return;
+    const now = new Date().toISOString();
+    const targetVolId = activeChapter?.volumeId ?? sortedVolumes[sortedVolumes.length - 1]?.id;
+    if (!targetVolId) return;
+    const newChId = makeLocalId('ch');
+
+    mutateProject((prev) => {
+      const siblings = prev.chapters.filter((c) => c.volumeId === targetVolId);
+      const newChapter: Chapter = {
+        id: newChId,
+        volumeId: targetVolId,
+        title: title.trim() || `第 ${chapterNum ?? prev.chapters.length + 1} 章`,
+        content: content.trim(),
+        summary: '',
+        notes: beatId
+          ? prev.outline.find((b) => b.id === beatId)?.goal ?? ''
+          : '',
+        order: siblings.length,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      const nextOutline = beatId
+        ? prev.outline.map((b) =>
+            b.id === beatId
+              ? { ...b, status: 'written' as const, linkedChapterId: newChId, updatedAt: now }
+              : b
+          )
+        : prev.outline;
+
+      const nextBrief = prev.storyBrief
+        ? {
+            ...prev.storyBrief,
+            latestChapterNum: Math.max(
+              prev.storyBrief.latestChapterNum,
+              chapterNum ?? prev.chapters.length + 1
+            ),
+            updatedAt: now,
+          }
+        : undefined;
+
+      return {
+        ...prev,
+        chapters: [...prev.chapters, newChapter],
+        activeChapterId: newChId,
+        outline: nextOutline,
+        storyBrief: nextBrief,
+      };
+    });
+
+    showToast(`已创建并切换到「${title}」，下次续写将自动推进到下一章`);
+  };
+
+  const handleExport = async (
+    defaultFileName: string,
+    content: string,
+    format: 'txt' | 'md'
+  ) => {
+    if (!window.inkforge) return;
+    const res = await window.inkforge.exportFile({
+      defaultFileName,
+      content,
+      format,
+    });
+    if (!res.canceled && res.filePath) {
+      showToast(`已导出到：${res.filePath}`);
+    }
+  };
+
+  const handleSaveAiSettings = async (next: AiSettings) => {
+    if (!window.inkforge) return;
+    const saved = await window.inkforge.saveAiSettings(next);
+    setAiSettings(saved);
+    showToast('多模型配置已保存到本地');
+  };
+
+  const handleQuickSelectProfile = async (profileId: string) => {
+    if (!window.inkforge) return;
+    const saved = await window.inkforge.saveAiSettings({
+      ...aiSettings,
+      activeProfileId: profileId,
+    });
+    setAiSettings(saved);
+    const chosen = saved.profiles.find((p) => p.id === profileId);
+    if (chosen) {
+      showToast(`已切换模型：${chosen.name}`);
+    }
+  };
+
+  const handleInsertGeneratedText = (text: string) => {
+    if (!activeChapter) return;
+    setLastAiUndo({ chapterId: activeChapter.id, prevContent: activeChapter.content });
+    const sep = activeChapter.content.trim().length > 0 ? '\n\n' : '';
+    handleUpdateActiveChapter({
+      content: `${activeChapter.content}${sep}${text.trim()}`,
+    });
+    showToast('已追加到当前章节末尾（可一键撤回）');
+  };
+
+  const handleInsertAtCursor = (text: string) => {
+    if (!activeChapter) return;
+    setLastAiUndo({ chapterId: activeChapter.id, prevContent: activeChapter.content });
+    const content = activeChapter.content;
+    const pos = Math.min(Math.max(0, cursorOffset), content.length);
+    const before = content.slice(0, pos);
+    const after = content.slice(pos);
+    const needsLeadingNewline = before.length > 0 && !before.endsWith('\n');
+    const insertion = `${needsLeadingNewline ? '\n\n' : ''}${text.trim()}`;
+    handleUpdateActiveChapter({
+      content: `${before}${insertion}${after}`,
+    });
+    showToast('已插入到光标位置（可一键撤回）');
+  };
+
+  const handleReplaceSelection = (start: number, end: number, replacement: string) => {
+    if (!activeChapter) return;
+    setLastAiUndo({ chapterId: activeChapter.id, prevContent: activeChapter.content });
+    const content = activeChapter.content;
+    const safeStart = Math.min(Math.max(0, start), content.length);
+    const safeEnd = Math.min(Math.max(safeStart, end), content.length);
+    const nextContent = `${content.slice(0, safeStart)}${replacement.trim()}${content.slice(safeEnd)}`;
+    handleUpdateActiveChapter({ content: nextContent });
+    setEditorSelection(null);
+    showToast('已替换选中段落（可一键撤回）');
+  };
+
+  const handleUndoLastAiApply = () => {
+    if (!lastAiUndo || !activeChapter || lastAiUndo.chapterId !== activeChapter.id) return;
+    handleUpdateActiveChapter({ content: lastAiUndo.prevContent });
+    setLastAiUndo(null);
+    showToast('已撤回上次 AI 写入');
+  };
+
+  const handleApplyToChapterNotes = (text: string) => {
+    if (!activeChapter) return;
+    const sep = activeChapter.notes.trim().length > 0 ? '\n\n' : '';
+    handleUpdateActiveChapter({
+      notes: `${activeChapter.notes}${sep}${text.trim()}`,
+    });
+    setShowChapterNotes(true);
+    showToast('已写入「本章细纲」');
+  };
+
+  const handleSavePrompts = async (next: PromptPreset[]) => {
+    if (!window.inkforge) {
+      setPromptPresets(next);
+      return;
+    }
+    const saved = await window.inkforge.savePrompts(next);
+    setPromptPresets(saved);
+    showToast('自定义提示词模板已保存');
+  };
+
+  const handleResetDefaultPrompts = async (): Promise<PromptPreset[]> => {
+    const fullDefaults = createDefaultPromptPresets();
+    if (!window.inkforge) {
+      setPromptPresets(fullDefaults);
+      return fullDefaults;
+    }
+    const saved = await window.inkforge.savePrompts(fullDefaults);
+    setPromptPresets(saved);
+    showToast('已重置全部内置提示词模板');
+    return saved;
+  };
+
+  const handleCommitWizardProject = async (
+    draft: WizardDraftState,
+    openBeatsAfterCreate: boolean
+  ) => {
+    if (!window.inkforge) return;
+    await flushPendingSave();
+    const chosenTitle =
+      draft.titleOptions.find((t) => t.id === draft.selectedTitleId)?.name ||
+      draft.titleOptions[0]?.name ||
+      '未命名新书';
+    const created = await window.inkforge.createProject({
+      title: chosenTitle,
+      kind: 'novel',
+      description: draft.intro.trim(),
+    });
+    const populated = buildProjectFromWizardDraft(created, draft);
+    await persistProjectNow(populated);
+    setProject(populated);
+    latestProjectRef.current = populated;
+    setLastSavedAt(populated.updatedAt);
+    setShowRight(true);
+    setRightTab(openBeatsAfterCreate ? 'beats' : 'ai');
+    showToast(`新书《${populated.title}》建书完成，已自动挂载第 1 章简报与拍子`);
+  };
+
+  const handleUpdateBookBible = (nextBible: BookBible) => {
+    mutateProject((prev) => syncBookBibleToProject(prev, nextBible));
+  };
+
+  const handleSaveBibleAndFacts = (nextBible: BookBible, nextFacts: StoryFact[]) => {
+    mutateProject((prev) => syncBookBibleToProject(prev, nextBible, nextFacts));
+    showToast('作品设定与状态台账已保存并同步');
+  };
+
+  const handleAppendStoryFacts = (newFacts: StoryFact[]) => {
+    if (newFacts.length === 0) return;
+    mutateProject((prev) => {
+      const existing = prev.storyFacts ?? [];
+      const payoffRefs = new Set(
+        newFacts.filter((f) => f.kind === 'payoff' && f.refId).map((f) => f.refId!)
+      );
+      const updatedExisting = existing.map((f) =>
+        payoffRefs.has(f.id) ? { ...f, resolved: true } : f
+      );
+      const merged = [...updatedExisting, ...newFacts];
+      const bible = ensureProjectBookBible(prev);
+      return syncBookBibleToProject(prev, bible, merged);
+    });
+    showToast(`已将 ${newFacts.length} 条本章状态与伏笔写入台账`);
+  };
+
+  const handleAppendBatchChapters = (
+    volumeId: string,
+    candidates: BatchChapterCandidate[]
+  ) => {
+    if (candidates.length === 0) return;
+    mutateProject((prev) => {
+      const now = new Date().toISOString();
+      const bible = ensureProjectBookBible(prev);
+      const targetVolId = prev.volumes.some((v) => v.id === volumeId)
+        ? volumeId
+        : (prev.volumes[0]?.id ?? 'vol-1');
+      const existingVolChapters = prev.chapters.filter((c) => c.volumeId === targetVolId);
+      const baseOrder = existingVolChapters.length;
+      const baseNo = Math.max(detectProjectLatestChapterNumber(prev), prev.chapters.length);
+      const defaultStageId = bible.volumes.find((v) => v.id === targetVolId)?.stages[0]?.id;
+      const protagonistIds = bible.characters
+        .filter((c) => c.role === 'protagonist')
+        .map((c) => c.id);
+
+      const newChapters: Chapter[] = [];
+      const nextChapterPlans = { ...bible.chapterPlans };
+
+      candidates.forEach((cand, idx) => {
+        const chId = makeLocalId('ch');
+        const chapterNo = baseNo + idx + 1;
+        const cleanTitle = cand.title.trim() || `新章 ${chapterNo}`;
+        const displayTitle = formatChapterDisplayTitle(chapterNo, cleanTitle);
+        const matchedCharIds = bible.characters
+          .filter(
+            (c) =>
+              cand.characterNames?.includes(c.name) ||
+              (c.name && cand.summary.includes(c.name))
+          )
+          .map((c) => c.id);
+
+        newChapters.push({
+          id: chId,
+          volumeId: targetVolId,
+          title: displayTitle,
+          content: '',
+          summary: cand.summary.trim(),
+          notes: cand.summary.trim(),
+          order: baseOrder + idx,
+          createdAt: now,
+          updatedAt: now,
+        });
+
+        nextChapterPlans[chId] = {
+          chapterId: chId,
+          volumeId: targetVolId,
+          stageId: defaultStageId,
+          chapterNo,
+          title: cleanTitle,
+          summary: cand.summary.trim(),
+          beats: [],
+          endHook: '',
+          characterIds: Array.from(new Set([...protagonistIds, ...matchedCharIds])),
+          storylineIds: bible.storylines
+            .filter((s) => s.lineType === 'main')
+            .map((s) => s.id),
+          targetWords: 2500,
+          maxWords: 3000,
+        };
+      });
+
+      const nextProject: ProjectData = {
+        ...prev,
+        chapters: [...prev.chapters, ...newChapters],
+      };
+      return syncBookBibleToProject(nextProject, {
+        ...bible,
+        chapterPlans: nextChapterPlans,
+        updatedAt: Date.now(),
+      });
+    });
+    showToast(`已批量新增 ${candidates.length} 章章纲并加入左侧目录`);
+  };
+
+  const handleApplyBeatsDraftToChapter = (
+    content: string,
+    mode: 'replace' | 'append'
+  ) => {
+    if (!activeChapter) return;
+    setLastAiUndo({ chapterId: activeChapter.id, prevContent: activeChapter.content });
+    if (mode === 'append') {
+      const sep = activeChapter.content.trim().length > 0 ? '\n\n' : '';
+      handleUpdateActiveChapter({
+        content: `${activeChapter.content}${sep}${content.trim()}`,
+      });
+      showToast('已将续写内容追加到本章末尾（可一键撤回）');
+    } else {
+      handleUpdateActiveChapter({ content: content.trim() });
+      showToast('已将新稿写入当前章节（写入前已自动存快照，亦可一键撤回）');
+    }
+  };
+
+  const handleOpenBeatInBeats = (beat: OutlineBeat) => {
+    if (!project) return;
+    const now = new Date().toISOString();
+    const existingCh =
+      (beat.linkedChapterId
+        ? project.chapters.find((c) => c.id === beat.linkedChapterId)
+        : undefined) ??
+      project.chapters.find((c) => detectMaxChapterNumberInText(c.title) === beat.chapterNum);
+
+    if (existingCh) {
+      mutateProject((prev) => {
+        const bible = ensureProjectBookBible(prev);
+        const existingPlan = bible.chapterPlans[existingCh.id];
+        const nextPlan = {
+          chapterId: existingCh.id,
+          volumeId: existingCh.volumeId,
+          stageId:
+            existingPlan?.stageId ??
+            bible.volumes.find((v) => v.id === existingCh.volumeId)?.stages[0]?.id,
+          chapterNo: beat.chapterNum,
+          title: existingPlan?.title || beat.title,
+          summary: beat.goal || existingPlan?.summary || existingCh.summary,
+          beats: existingPlan?.beats ?? [],
+          endHook: existingPlan?.endHook ?? '',
+          characterIds:
+            existingPlan?.characterIds ??
+            bible.characters.filter((c) => c.role === 'protagonist').map((c) => c.id),
+          storylineIds:
+            existingPlan?.storylineIds ??
+            bible.storylines.filter((s) => s.lineType === 'main').map((s) => s.id),
+          targetWords: existingPlan?.targetWords ?? 2500,
+          maxWords: existingPlan?.maxWords ?? 3000,
+        };
+        const synced = syncBookBibleToProject(
+          { ...prev, activeChapterId: existingCh.id },
+          {
+            ...bible,
+            chapterPlans: { ...bible.chapterPlans, [existingCh.id]: nextPlan },
+            updatedAt: Date.now(),
+          }
+        );
+        return synced;
+      });
+      setShowRight(true);
+      setRightTab('beats');
+      showToast(`已切换到第 ${beat.chapterNum} 章并带入大纲，可直接展开拍子出稿`);
+      return;
+    }
+
+    const newChId = makeLocalId('ch');
+    const targetVolId =
+      activeChapter?.volumeId ?? sortedVolumes[sortedVolumes.length - 1]?.id ?? 'vol-1';
+    const displayTitle = formatChapterDisplayTitle(beat.chapterNum, beat.title);
+
+    mutateProject((prev) => {
+      const siblings = prev.chapters.filter((c) => c.volumeId === targetVolId);
+      const bible = ensureProjectBookBible(prev);
+      const newChapter: Chapter = {
+        id: newChId,
+        volumeId: targetVolId,
+        title: displayTitle,
+        content: '',
+        summary: beat.goal,
+        notes: beat.goal,
+        order: siblings.length,
+        createdAt: now,
+        updatedAt: now,
+      };
+      const nextOutline = prev.outline.map((b) =>
+        b.id === beat.id ? { ...b, linkedChapterId: newChId, updatedAt: now } : b
+      );
+      const nextPlan = {
+        chapterId: newChId,
+        volumeId: targetVolId,
+        stageId: bible.volumes.find((v) => v.id === targetVolId)?.stages[0]?.id,
+        chapterNo: beat.chapterNum,
+        title: beat.title,
+        summary: beat.goal,
+        beats: [],
+        endHook: '',
+        characterIds: bible.characters
+          .filter((c) => c.role === 'protagonist')
+          .map((c) => c.id),
+        storylineIds: bible.storylines
+          .filter((s) => s.lineType === 'main')
+          .map((s) => s.id),
+        targetWords: 2500,
+        maxWords: 3000,
+      };
+      return syncBookBibleToProject(
+        {
+          ...prev,
+          chapters: [...prev.chapters, newChapter],
+          outline: nextOutline,
+          activeChapterId: newChId,
+        },
+        {
+          ...bible,
+          chapterPlans: { ...bible.chapterPlans, [newChId]: nextPlan },
+          updatedAt: Date.now(),
+        }
+      );
+    });
+    setShowRight(true);
+    setRightTab('beats');
+    showToast(`已创建「${displayTitle}」并带入大纲到简报拍子`);
+  };
+
+  const syncEditorSelection = () => {
+    const el = editorRef.current;
+    if (!el) return;
+    const start = el.selectionStart ?? 0;
+    const end = el.selectionEnd ?? start;
+    setCursorOffset(end);
+    if (end - start >= 2) {
+      setEditorSelection({
+        start,
+        end,
+        text: el.value.slice(start, end),
+      });
+    } else {
+      setEditorSelection(null);
+    }
+  };
+
+  const triggerSelectionAction = (
+    action: WritingActionKind,
+    presetId?: string,
+    instruction?: string,
+    autoRun = true
+  ) => {
+    setRightTab('ai');
+    setShowRight(true);
+    setPendingAiTrigger({
+      nonce: Date.now(),
+      action,
+      presetId,
+      instruction,
+      autoRun,
+    });
+  };
+
+  const activeAiProfile = useMemo(
+    () =>
+      aiSettings.profiles.find((p) => p.id === aiSettings.activeProfileId) ??
+      aiSettings.profiles[0] ??
+      null,
+    [aiSettings]
+  );
+
+  const activeAiNeedsKey = useMemo(() => {
+    if (!activeAiProfile) return true;
+    const preset = getProviderPreset(activeAiProfile.provider);
+    return preset.requiresApiKey && !activeAiProfile.apiKey.trim();
+  }, [activeAiProfile]);
+
+  const cycleFontSize = () => {
+    const idx = FONT_SIZES.indexOf(fontSize);
+    setFontSize(FONT_SIZES[(idx + 1) % FONT_SIZES.length]);
+  };
+
+  const cycleWordGoal = () => {
+    const idx = WORD_GOALS.indexOf(wordGoal);
+    setWordGoal(WORD_GOALS[(idx + 1) % WORD_GOALS.length]);
+  };
+
+  const isFocusMode = !showLeft && !showRight;
+  const toggleFocusMode = () => {
+    if (isFocusMode) {
+      setShowLeft(true);
+      setShowRight(true);
+    } else {
+      setShowLeft(false);
+      setShowRight(false);
+    }
+  };
+
+  const handleRestoreSnapshot = (content: string, note: string) => {
+    if (!activeChapter) return;
+    setLastAiUndo({ chapterId: activeChapter.id, prevContent: activeChapter.content });
+    handleUpdateActiveChapter({ content });
+    showToast(`已恢复快照「${note}」（可一键撤回）`);
+  };
+
+  const goalPercent = Math.min(100, Math.round((activeWordStats.total / wordGoal) * 100));
+
+  if (loading || !project) {
+    return (
+      <div className="loading-screen">
+        <Feather size={26} />
+        <p>正在加载本地作品库…</p>
+      </div>
+    );
+  }
+
+  const isNovelLike = project.kind !== 'article';
+  const defaultVolId = sortedVolumes[0]?.id ?? '';
+
+  return (
+    <div className="app-shell">
+      <header className="topbar">
+        <div className="topbar-left">
+          <button
+            type="button"
+            className={`icon-btn ${showLeft ? 'active' : ''}`}
+            onClick={() => setShowLeft((v) => !v)}
+            title="切换左侧目录栏"
+            aria-label="切换左侧目录栏"
+          >
+            <PanelLeft size={16} />
+          </button>
+
+          <div className="brand">
+            <Feather size={17} />
+            <span className="brand-name">墨枢</span>
+          </div>
+
+          <button
+            type="button"
+            className="project-switcher-btn"
+            onClick={() => setProjectDialogOpen(true)}
+            title="切换或新建作品"
+          >
+            <span className={`kind-badge kind-${project.kind}`}>
+              <KindBadgeIcon kind={project.kind} />
+              {PROJECT_KIND_LABELS[project.kind]}
+            </span>
+            <span className="project-switcher-title">{project.title}</span>
+            <ChevronDown size={14} />
+          </button>
+
+          {runningBgJobs.length > 0 && (
+            <button
+              type="button"
+              className="bg-jobs-pill"
+              onClick={() => {
+                const job = runningBgJobs[0];
+                setShowRight(true);
+                if (job.projectId !== project.id) {
+                  void handleSelectProject(job.projectId);
+                }
+                setRightTab(
+                  job.kind === 'relations' || job.kind === 'state_timeline'
+                    ? 'world_hub'
+                    : 'outline_hub'
+                );
+              }}
+              title={runningBgJobs.map((j) => `《${j.projectTitle}》${j.stage}`).join('\n')}
+            >
+              <Loader2 size={12} className="spin" />
+              <span>
+                后台运行 ({runningBgJobs.length}) · {runningBgJobs[0].stage.slice(0, 18)}
+              </span>
+            </button>
+          )}
+        </div>
+
+        <div className="topbar-right">
+          <div className="file-menu-wrap" ref={fileMenuRef}>
+            <button
+              type="button"
+              className={`toolbar-btn ${fileMenuOpen ? 'active' : ''}`}
+              onClick={() => setFileMenuOpen((v) => !v)}
+              aria-haspopup="menu"
+              aria-expanded={fileMenuOpen}
+              title="导入、导出与本地数据目录"
+              aria-label="文件菜单"
+            >
+              <FolderOpen size={14} />
+              <span>文件</span>
+              <ChevronDown size={12} className="file-menu-caret" />
+            </button>
+
+            {fileMenuOpen && (
+              <div className="topbar-popover-menu" role="menu">
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="popover-menu-item"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void handleImportAsChapter();
+                  }}
+                >
+                  <FileUp size={14} />
+                  <span>导入文稿（.txt / .md）</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="popover-menu-item"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    setExportDialogOpen(true);
+                  }}
+                >
+                  <Download size={14} />
+                  <span>导出文稿（本章 / 全书）</span>
+                </button>
+                <div className="popover-menu-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="popover-menu-item"
+                  onClick={() => {
+                    setFileMenuOpen(false);
+                    void window.inkforge?.openDataDir();
+                  }}
+                >
+                  <HardDrive size={14} />
+                  <span>打开本地数据目录</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className="toolbar-btn topbar-snapshot-btn"
+            onClick={() => setSnapshotDialogOpen(true)}
+            title="管理章节历史快照（Ctrl+Shift+S 快捷存档）"
+            aria-label="章节历史快照"
+          >
+            <History size={14} />
+            <span>快照</span>
+          </button>
+
+          <span className="topbar-sep" aria-hidden="true" />
+
+          <button
+            type="button"
+            className={`model-pill-btn ${activeAiNeedsKey ? 'needs-key' : ''}`}
+            onClick={() => openSettingsCenter('models')}
+            title="切换或配置大模型接口（打开偏好设置 → 模型配置）"
+          >
+            <span className={`model-status-dot ${activeAiNeedsKey ? 'missing' : 'ready'}`} />
+            <span>
+              {activeAiProfile
+                ? `${activeAiProfile.name} · ${activeAiProfile.model}`
+                : '配置 AI 模型'}
+            </span>
+          </button>
+
+          <span className="topbar-sep" aria-hidden="true" />
+
+          <button
+            type="button"
+            className={`icon-btn topbar-view-btn ${settingsOpen ? 'active' : ''}`}
+            onClick={() => openSettingsCenter(settingsTab)}
+            title="偏好设置中心（模型、去 AI 味、提示词、主题与诊断日志）"
+            aria-label="打开偏好设置中心"
+          >
+            <Settings size={15} />
+          </button>
+
+          <button
+            type="button"
+            className={`icon-btn topbar-view-btn ${isFocusMode ? 'active' : ''}`}
+            onClick={toggleFocusMode}
+            title={isFocusMode ? '退出专注模式 (Ctrl+\\)' : '专注码字模式 (Ctrl+\\)'}
+            aria-label={isFocusMode ? '退出专注模式' : '专注码字模式'}
+          >
+            {isFocusMode ? <Minimize2 size={15} /> : <Maximize2 size={15} />}
+          </button>
+
+          <button
+            type="button"
+            className={`icon-btn topbar-view-btn ${showRight ? 'active' : ''}`}
+            onClick={() => setShowRight((v) => !v)}
+            title="切换右侧助手栏"
+            aria-label="切换右侧助手栏"
+          >
+            <PanelRight size={16} />
+          </button>
+        </div>
+      </header>
+
+      <div className="workspace">
+        {showLeft && (
+          <aside className="sidebar sidebar-left" aria-label="目录导航">
+            <div className="sidebar-header">
+              <span className="sidebar-title">
+                {isNovelLike ? '卷章目录' : '文章列表'}
+              </span>
+              <div className="sidebar-header-actions">
+                {isNovelLike && (
+                  <button
+                    type="button"
+                    className="icon-btn-xs"
+                    onClick={() => {
+                      setStoryBibleTab('profile');
+                      setStoryBibleOpen(true);
+                    }}
+                    title="打开作品设定工作台（档案 / 分卷阶段 / 人物腔调 / 状态台账）"
+                    aria-label="作品设定工作台"
+                  >
+                    <BookOpen size={14} />
+                  </button>
+                )}
+                {isNovelLike && (
+                  <button
+                    type="button"
+                    className="icon-btn-xs"
+                    onClick={handleAddVolume}
+                    title="新建分卷"
+                    aria-label="新建分卷"
+                  >
+                    <FolderPlus size={14} />
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="icon-btn-xs"
+                  onClick={() => handleAddChapter(activeChapter?.volumeId ?? defaultVolId)}
+                  title={isNovelLike ? '新建章节' : '新建文章'}
+                  aria-label={isNovelLike ? '新建章节' : '新建文章'}
+                >
+                  <FilePlus2 size={14} />
+                </button>
+              </div>
+            </div>
+
+            {isNovelLike && (() => {
+              const plans = project.bookBible?.chapterPlans ?? {};
+              const remainingPlanned = project.chapters.filter((ch) => {
+                const words = countTextWords(ch.content).total;
+                const plan = plans[ch.id];
+                return words < 200 && Boolean(plan?.summary || ch.summary);
+              }).length;
+              const hasAnyPlan = Object.keys(plans).length > 0;
+              if (!hasAnyPlan && remainingPlanned === 0) return null;
+              return (
+                <div className={`plan-buffer-bar ${remainingPlanned === 0 ? 'is-empty' : ''}`}>
+                  <span>
+                    {remainingPlanned > 0
+                      ? `剩余已规划待写章纲：${remainingPlanned} 章`
+                      : '已规划章纲已写完'}
+                  </span>
+                  <button
+                    type="button"
+                    className="plan-buffer-btn"
+                    onClick={() => {
+                      setShowRight(true);
+                      setRightTab('beats');
+                      setBatchModalRequestNonce((n) => n + 1);
+                    }}
+                  >
+                    {remainingPlanned === 0 ? '续写下批章纲' : '+续批'}
+                  </button>
+                </div>
+              );
+            })()}
+
+            <div className="sidebar-body">
+              {isNovelLike ? (
+                <div className="volumes-stack">
+                  {sortedVolumes.map((vol) => {
+                    const volChapters = project.chapters
+                      .filter((c) => c.volumeId === vol.id)
+                      .sort((a, b) => a.order - b.order);
+                    const isEditing = editingVolumeId === vol.id;
+
+                    return (
+                      <div key={vol.id} className="volume-group">
+                        <div className="volume-header">
+                          <button
+                            type="button"
+                            className="volume-toggle"
+                            onClick={() => handleToggleVolume(vol.id)}
+                          >
+                            {vol.collapsed ? (
+                              <ChevronRight size={13} />
+                            ) : (
+                              <ChevronDown size={13} />
+                            )}
+                            <FolderOpen size={13} />
+                            {isEditing ? (
+                              <input
+                                type="text"
+                                className="inline-rename-input"
+                                value={editingVolumeTitle}
+                                autoFocus
+                                onClick={(e) => e.stopPropagation()}
+                                onChange={(e) => setEditingVolumeTitle(e.target.value)}
+                                onBlur={() => handleCommitVolumeRename(vol.id)}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') handleCommitVolumeRename(vol.id);
+                                  if (e.key === 'Escape') setEditingVolumeId(null);
+                                }}
+                              />
+                            ) : (
+                              <span className="volume-name">{vol.title}</span>
+                            )}
+                          </button>
+
+                          <div className="volume-actions">
+                            <button
+                              type="button"
+                              className="icon-btn-xs"
+                              title="在此卷新建章节"
+                              onClick={() => handleAddChapter(vol.id)}
+                            >
+                              <FilePlus2 size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              className="icon-btn-xs"
+                              title="重命名分卷"
+                              onClick={() => {
+                                setEditingVolumeId(vol.id);
+                                setEditingVolumeTitle(vol.title);
+                              }}
+                            >
+                              <Pencil size={12} />
+                            </button>
+                            {sortedVolumes.length > 1 && (
+                              <button
+                                type="button"
+                                className="icon-btn-xs"
+                                title="删除分卷"
+                                onClick={() => handleDeleteVolume(vol.id)}
+                              >
+                                <Trash2 size={12} />
+                              </button>
+                            )}
+                          </div>
+                        </div>
+
+                        {!vol.collapsed && (
+                          <ul className="doc-list">
+                            {volChapters.map((ch, idx) => {
+                              const wordCnt = countTextWords(ch.content).total;
+                              const chPlan = project.bookBible?.chapterPlans?.[ch.id];
+                              const statusBadge =
+                                wordCnt >= 200
+                                  ? { cls: 'written', label: '已成稿' }
+                                  : chPlan && chPlan.beats.length > 0
+                                    ? { cls: 'beats', label: '有细纲' }
+                                    : chPlan?.summary || ch.summary
+                                      ? { cls: 'planned', label: '有章纲' }
+                                      : { cls: 'blank', label: '空白' };
+                              return (
+                              <li key={ch.id} className="doc-row">
+                                <button
+                                  type="button"
+                                  className={`doc-item ${ch.id === activeChapter?.id ? 'active' : ''}`}
+                                  onClick={() =>
+                                    mutateProject((prev) => ({
+                                      ...prev,
+                                      activeChapterId: ch.id,
+                                    }))
+                                  }
+                                >
+                                  <span className="doc-item-title">{ch.title}</span>
+                                  <span className={`doc-status-badge status-${statusBadge.cls}`}>
+                                    {statusBadge.label}
+                                  </span>
+                                  <span className="doc-item-count">{wordCnt}</span>
+                                </button>
+                                <div className="doc-row-actions">
+                                  <button
+                                    type="button"
+                                    className="icon-btn-xs"
+                                    title="上移"
+                                    disabled={idx === 0}
+                                    onClick={() => handleMoveChapter(ch.id, -1)}
+                                  >
+                                    <ArrowUp size={11} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="icon-btn-xs"
+                                    title="下移"
+                                    disabled={idx === volChapters.length - 1}
+                                    onClick={() => handleMoveChapter(ch.id, 1)}
+                                  >
+                                    <ArrowDown size={11} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="icon-btn-xs"
+                                    title="删除章节"
+                                    onClick={() => handleDeleteChapter(ch.id)}
+                                  >
+                                    <Trash2 size={11} />
+                                  </button>
+                                </div>
+                              </li>
+                              );
+                            })}
+                          </ul>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <ul className="doc-list">
+                  {[...project.chapters]
+                    .sort((a, b) => a.order - b.order)
+                    .map((ch, idx, arr) => (
+                      <li key={ch.id} className="doc-row">
+                        <button
+                          type="button"
+                          className={`doc-item ${ch.id === activeChapter?.id ? 'active' : ''}`}
+                          onClick={() =>
+                            mutateProject((prev) => ({
+                              ...prev,
+                              activeChapterId: ch.id,
+                            }))
+                          }
+                        >
+                          <span className="doc-item-title">{ch.title}</span>
+                          <span className="doc-item-count">
+                            {countTextWords(ch.content).total}
+                          </span>
+                        </button>
+                        <div className="doc-row-actions">
+                          <button
+                            type="button"
+                            className="icon-btn-xs"
+                            title="上移"
+                            disabled={idx === 0}
+                            onClick={() => handleMoveChapter(ch.id, -1)}
+                          >
+                            <ArrowUp size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn-xs"
+                            title="下移"
+                            disabled={idx === arr.length - 1}
+                            onClick={() => handleMoveChapter(ch.id, 1)}
+                          >
+                            <ArrowDown size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            className="icon-btn-xs"
+                            title="删除文章"
+                            onClick={() => handleDeleteChapter(ch.id)}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
+                      </li>
+                    ))}
+                </ul>
+              )}
+            </div>
+
+            <div className="sidebar-footer">
+              <div className="footer-stats">
+                <span>共 {project.chapters.length} 篇/章</span>
+                <span>总计 {totalBookWords.toLocaleString()} 字</span>
+              </div>
+              <button
+                type="button"
+                className={`trash-footer-btn ${(project.deletedChapters?.length ?? 0) > 0 ? 'has-items' : ''}`}
+                onClick={() => setTrashDialogOpen(true)}
+                title="查看已删除章节并一键恢复"
+              >
+                <Trash2 size={12} />
+                <span>回收站 ({project.deletedChapters?.length ?? 0})</span>
+              </button>
+            </div>
+          </aside>
+        )}
+
+        <main className="editor-pane">
+          {activeChapter ? (
+            <div className="editor-canvas">
+              <div className="editor-title-row">
+                <input
+                  type="text"
+                  className="editor-title-input"
+                  value={activeChapter.title}
+                  onChange={(e) => handleUpdateActiveChapter({ title: e.target.value })}
+                  placeholder={isNovelLike ? '输入章节标题…' : '输入文章标题…'}
+                  aria-label="标题"
+                />
+                <button
+                  type="button"
+                  className="notes-toggle-btn"
+                  onClick={cycleFontSize}
+                  title="切换编辑器字号"
+                >
+                  <Type size={13} />
+                  <span>{fontSize}px</span>
+                </button>
+                <button
+                  type="button"
+                  className="notes-toggle-btn"
+                  onClick={() => setFontStyle((s) => (s === 'serif' ? 'sans' : 'serif'))}
+                  title="切换字体风格（衬线宋体 / 无衬线雅黑）"
+                >
+                  <span>{fontStyle === 'serif' ? '宋体' : '雅黑'}</span>
+                </button>
+                <button
+                  type="button"
+                  className={`notes-toggle-btn ${showChapterNotes ? 'active' : ''}`}
+                  onClick={() => setShowChapterNotes((v) => !v)}
+                >
+                  <ListTree size={13} />
+                  <span>{isNovelLike ? '本章细纲' : '文章备注'}</span>
+                </button>
+              </div>
+
+              {showChapterNotes && (
+                <div className="chapter-notes-box">
+                  <AutoResizeTextarea
+                    className="chapter-notes-input"
+                    minRows={3}
+                    maxHeight={220}
+                    expandTitle={isNovelLike ? '本章细纲编辑' : '文章备注编辑'}
+                    value={activeChapter.notes}
+                    onChange={(e) => handleUpdateActiveChapter({ notes: e.target.value })}
+                    placeholder={
+                      isNovelLike
+                        ? '记录本章剧情细纲、冲突点或续写指令草稿（随作品自动保存在本地）…'
+                        : '记录本文核心论点、结构提纲或参考要点…'
+                    }
+                  />
+                </div>
+              )}
+
+              {(editorSelection ||
+                (lastAiUndo && lastAiUndo.chapterId === activeChapter.id)) && (
+                <div className="editor-quick-bar">
+                  {editorSelection ? (
+                    <>
+                      <span className="quick-bar-label">
+                        <Wand2 size={13} /> 已划选 {editorSelection.text.length} 字
+                      </span>
+                      <button
+                        type="button"
+                        className="btn-primary-sm"
+                        onClick={() =>
+                          triggerSelectionAction(
+                            'rewrite',
+                            'preset-rewrite-polish',
+                            '润色这段文字，去除 AI 味与翻译腔，增强镜头感与动词张力。',
+                            true
+                          )
+                        }
+                      >
+                        润色去 AI 味
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary-sm quick-bar-btn"
+                        onClick={() =>
+                          triggerSelectionAction(
+                            'rewrite',
+                            'preset-rewrite-expand',
+                            '保留原有剧情，扩写神态动作、感官细节与环境氛围。',
+                            true
+                          )
+                        }
+                      >
+                        扩写细节
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-ghost-sm"
+                        onClick={() =>
+                          triggerSelectionAction('rewrite', 'preset-rewrite-polish', '', false)
+                        }
+                      >
+                        自定义改写
+                      </button>
+                    </>
+                  ) : (
+                    <span className="quick-bar-label">刚刚应用了 AI 写入</span>
+                  )}
+
+                  {lastAiUndo && lastAiUndo.chapterId === activeChapter.id && (
+                    <button
+                      type="button"
+                      className="btn-ghost-sm undo-ai-btn"
+                      onClick={handleUndoLastAiApply}
+                    >
+                      <Undo2 size={12} />
+                      <span>撤回上次 AI 写入</span>
+                    </button>
+                  )}
+                </div>
+              )}
+
+              <textarea
+                ref={editorRef}
+                className={`editor-textarea font-${fontStyle}`}
+                style={{ fontSize: `${fontSize}px` }}
+                value={activeChapter.content}
+                onChange={(e) => {
+                  handleUpdateActiveChapter({ content: e.target.value });
+                  setCursorOffset(e.target.selectionEnd ?? e.target.value.length);
+                }}
+                onSelect={syncEditorSelection}
+                onKeyUp={syncEditorSelection}
+                onMouseUp={syncEditorSelection}
+                placeholder="在此开始创作…（自动保存到本地硬盘，拖选任意段落可唤起划词润色/扩写）"
+                spellCheck={false}
+                aria-label="正文编辑器"
+              />
+            </div>
+          ) : (
+            <div className="empty-box">
+              <p>当前作品还没有章节</p>
+            </div>
+          )}
+        </main>
+
+        <aside
+          className={`sidebar sidebar-right ${showRight ? '' : 'is-collapsed-pane'}`}
+          aria-label="AI 助手与大纲设定面板"
+        >
+          <div className="panel-tabs" role="tablist">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === 'ai'}
+              className={`panel-tab ${rightTab === 'ai' ? 'active' : ''}`}
+              onClick={() => setRightTab('ai')}
+              title="极简快速模式：顺接前文或选一章同步大纲一键生成、划词润色与扩写"
+            >
+              <Sparkles size={13} />
+              <span>{isNovelLike ? '一键续写' : 'AI 写作'}</span>
+              {aiWritingBusyLabel && (
+                <span className="busy-pulse-dot" title={aiWritingBusyLabel} />
+              )}
+            </button>
+
+            {isNovelLike && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === 'beats'}
+                className={`panel-tab ${rightTab === 'beats' ? 'active' : ''}`}
+                onClick={() => setRightTab('beats')}
+                title="精细控制模式：后续大纲规划、分步拆细纲、人物腔调、长章分幕精写与防吃书核对"
+              >
+                <ListChecks size={13} />
+                <span>精细按纲</span>
+                {runningBgJobs.some(
+                  (j) => j.projectId === project.id && j.kind === 'outline_plan'
+                ) ? (
+                  <span className="busy-pulse-dot" title="后台规划大纲中" />
+                ) : (
+                  project.outline.filter((b) => b.status !== 'written').length > 0 && (
+                    <span className="tab-count">
+                      {project.outline.filter((b) => b.status !== 'written').length}
+                    </span>
+                  )
+                )}
+              </button>
+            )}
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={rightTab === 'outline_hub'}
+              className={`panel-tab ${rightTab === 'outline_hub' ? 'active' : ''}`}
+              onClick={() => setRightTab('outline_hub')}
+            >
+              <BookMarked size={13} />
+              <span>{isNovelLike ? '拆书脉络' : '参考大纲'}</span>
+              {runningBgJobs.some(
+                (j) =>
+                  j.projectId === project.id &&
+                  (j.kind === 'full_analyze' || j.kind === 'story_arcs')
+              ) && <span className="busy-pulse-dot" title="后台任务运行中" />}
+            </button>
+
+            {isNovelLike && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === 'world_hub'}
+                className={`panel-tab ${rightTab === 'world_hub' ? 'active' : ''}`}
+                onClick={() => setRightTab('world_hub')}
+              >
+                <Users size={13} />
+                <span>设定记忆</span>
+                {runningBgJobs.some(
+                  (j) =>
+                    j.projectId === project.id &&
+                    (j.kind === 'relations' || j.kind === 'state_timeline')
+                ) ? (
+                  <span className="busy-pulse-dot" title="后台提炼中" />
+                ) : (
+                  project.lore.length + project.foreshadows.length > 0 && (
+                    <span className="tab-count">
+                      {project.lore.length + project.foreshadows.length}
+                    </span>
+                  )
+                )}
+              </button>
+            )}
+          </div>
+
+          <div
+            className={`sidebar-body right-panel-body ${
+              rightTab === 'ai' || rightTab === 'beats' ? 'is-ai-scroll' : 'is-hub-shell'
+            }`}
+          >
+            <div className={`tab-keepalive-pane ${rightTab === 'ai' ? 'is-visible' : ''}`}>
+              <AiStreamPanel
+                key={project.id}
+                project={project}
+                chapter={activeChapter}
+                aiSettings={aiSettings}
+                presets={promptPresets}
+                selection={editorSelection}
+                cursorOffset={cursorOffset}
+                pendingTrigger={pendingAiTrigger}
+                onSelectActiveProfile={handleQuickSelectProfile}
+                onOpenModelSettings={() => openSettingsCenter('models')}
+                onOpenPromptManager={() => openSettingsCenter('prompts')}
+                onOpenStyleGuard={() => openSettingsCenter('writing')}
+                onApplyAppend={handleInsertGeneratedText}
+                onApplyAtCursor={handleInsertAtCursor}
+                onApplyAsNewChapter={handleApplyAsNewChapter}
+                onApplyReplaceSelection={handleReplaceSelection}
+                onApplyToChapterNotes={handleApplyToChapterNotes}
+                onBusyChange={setAiWritingBusyLabel}
+              />
+            </div>
+
+            {isNovelLike && (
+              <div className={`tab-keepalive-pane ${rightTab === 'beats' ? 'is-visible' : ''}`}>
+                <ChapterBeatsPanel
+                  key={project.id}
+                  project={project}
+                  chapter={activeChapter}
+                  aiSettings={aiSettings}
+                  presets={promptPresets}
+                  batchModalRequestNonce={batchModalRequestNonce}
+                  outlineTabRequestNonce={outlineTabRequestNonce}
+                  onUpdateBible={handleUpdateBookBible}
+                  onUpdateOutline={handleUpdateOutline}
+                  onApplyBackgroundPatch={applyBackgroundProjectPatch}
+                  onAppendStoryFacts={handleAppendStoryFacts}
+                  onAppendBatchChapters={handleAppendBatchChapters}
+                  onOpenBeatInBeats={handleOpenBeatInBeats}
+                  onWriteFromBeat={handleWriteFromBeat}
+                  onApplyDraftToChapter={handleApplyBeatsDraftToChapter}
+                  onOpenStoryBible={(t) => {
+                    setStoryBibleTab(t ?? 'profile');
+                    setStoryBibleOpen(true);
+                  }}
+                  onShowToast={showToast}
+                />
+              </div>
+            )}
+
+            <div
+              className={`tab-keepalive-pane ${rightTab === 'outline_hub' ? 'is-visible' : ''}`}
+            >
+              <BookOutlineHub
+                key={project.id}
+                project={project}
+                activeChapterId={activeChapter?.id}
+                aiSettings={aiSettings}
+                onAddReference={handleAddReference}
+                onUpdateReference={handleUpdateReference}
+                onDeleteReference={handleDeleteReference}
+                onImportReferenceFile={handleImportAsReference}
+                onSplitImportChapters={handleSplitImportChapters}
+                onUpdateStoryBrief={handleUpdateStoryBrief}
+                onUpdateOutline={handleUpdateOutline}
+                onUpdateStoryArcs={handleUpdateStoryArcs}
+                onApplyBackgroundPatch={applyBackgroundProjectPatch}
+                onApplyCalibratedProject={handleApplyCalibratedProject}
+                onWriteFromBeat={handleWriteFromBeat}
+                onSelectChapter={(chapterId) =>
+                  mutateProject((prev) => ({
+                    ...prev,
+                    activeChapterId: chapterId,
+                  }))
+                }
+                onJumpToWorldHub={() => setRightTab('world_hub')}
+                onJumpToBeatsOutline={
+                  isNovelLike
+                    ? () => {
+                        setRightTab('beats');
+                        setOutlineTabRequestNonce((n) => n + 1);
+                      }
+                    : undefined
+                }
+                onShowToast={showToast}
+              />
+            </div>
+
+            {isNovelLike && (
+              <div
+                className={`tab-keepalive-pane ${rightTab === 'world_hub' ? 'is-visible' : ''}`}
+              >
+                <WorldMemoryHub
+                  key={project.id}
+                  project={project}
+                  activeChapter={activeChapter}
+                  aiSettings={aiSettings}
+                  onAddLore={handleAddLore}
+                  onUpdateLore={handleUpdateLore}
+                  onDeleteLore={handleDeleteLore}
+                  onUpdateRelations={handleUpdateRelations}
+                  onUpdateStateTimeline={handleUpdateStateTimeline}
+                  onAddForeshadow={handleAddForeshadow}
+                  onUpdateForeshadow={handleUpdateForeshadow}
+                  onDeleteForeshadow={handleDeleteForeshadow}
+                  onUpdateChapterSummary={handleUpdateChapterSummary}
+                  onSelectChapter={(chapterId) =>
+                    mutateProject((prev) => ({
+                      ...prev,
+                      activeChapterId: chapterId,
+                    }))
+                  }
+                  onApplyBackgroundPatch={applyBackgroundProjectPatch}
+                  onApplyCalibratedProject={handleApplyCalibratedProject}
+                  onShowToast={showToast}
+                />
+              </div>
+            )}
+          </div>
+        </aside>
+      </div>
+
+      <footer className="statusbar">
+        <div className="statusbar-left">
+          <span>
+            本章 {activeWordStats.total.toLocaleString()} 字
+            <span className="statusbar-cjk-detail">
+              （汉字 {activeWordStats.cjk.toLocaleString()}）
+            </span>
+          </span>
+          <span className="divider">·</span>
+          <span>全书 {totalBookWords.toLocaleString()} 字</span>
+          <span className="divider">·</span>
+          <span className={`save-indicator save-${saveState}`}>
+            {saveState === 'saved' && (
+              <>
+                <CheckCircle2 size={12} />
+                <span>已自动保存 {formatTime(lastSavedAt)}</span>
+              </>
+            )}
+            {saveState === 'saving' && (
+              <>
+                <Save size={12} />
+                <span>正在保存…</span>
+              </>
+            )}
+            {saveState === 'dirty' && <span>有未保存修改…</span>}
+            {saveState === 'error' && <span>保存失败，请按 Ctrl+S 重试</span>}
+          </span>
+        </div>
+
+        <div className="statusbar-right">
+          <button
+            type="button"
+            className="goal-pill-btn"
+            onClick={cycleWordGoal}
+            title="点击切换单章目标字数（1000 / 2000 / 3000 / 4000 字）"
+          >
+            <span>
+              目标 {activeWordStats.total.toLocaleString()} / {wordGoal.toLocaleString()} ({goalPercent}%)
+            </span>
+            <span className="goal-bar-track">
+              <span className="goal-bar-fill" style={{ width: `${goalPercent}%` }} />
+            </span>
+          </button>
+          <span className="divider">·</span>
+          <span title={appInfo?.userDataPath ?? ''}>
+            {appInfo ? `本地存储 · v${appInfo.version}` : '浏览器预览'}
+          </span>
+        </div>
+      </footer>
+
+      <ProjectDialog
+        open={projectDialogOpen}
+        projects={projects}
+        activeProjectId={project.id}
+        wizardDraftInfo={wizardDraftInfo}
+        onClose={() => setProjectDialogOpen(false)}
+        onSelectProject={handleSelectProject}
+        onCreateProject={handleCreateProject}
+        onDeleteProject={handleDeleteProject}
+        onOpenWizard={(resume) => {
+          setWizardResumeDraft(resume);
+          setWizardOpen(true);
+        }}
+        onDiscardWizardDraft={() => {
+          clearWizardDraft();
+          refreshWizardDraftInfo();
+          showToast('已清除上次建书草稿');
+        }}
+      />
+
+      <BookWizardModal
+        open={wizardOpen}
+        resumeDraft={wizardResumeDraft}
+        aiSettings={aiSettings}
+        presets={promptPresets}
+        onClose={() => setWizardOpen(false)}
+        onCommitProject={handleCommitWizardProject}
+        onDraftChanged={refreshWizardDraftInfo}
+        onShowToast={showToast}
+      />
+
+      <StoryBibleModal
+        open={storyBibleOpen}
+        initialTab={storyBibleTab}
+        project={project}
+        aiSettings={aiSettings}
+        presets={promptPresets}
+        onClose={() => setStoryBibleOpen(false)}
+        onSaveBibleAndFacts={handleSaveBibleAndFacts}
+        onShowToast={showToast}
+      />
+
+      <ExportDialog
+        open={exportDialogOpen}
+        project={project}
+        activeChapter={activeChapter}
+        onClose={() => setExportDialogOpen(false)}
+        onExport={handleExport}
+      />
+
+      <SettingsCenterDialog
+        open={settingsOpen}
+        activeTab={settingsTab}
+        onSelectTab={setSettingsTab}
+        onClose={() => setSettingsOpen(false)}
+        aiSettings={aiSettings}
+        onSaveAiSettings={handleSaveAiSettings}
+        project={project}
+        activeChapter={activeChapter}
+        onSaveStyleGuard={handleSaveStyleGuard}
+        presets={promptPresets}
+        onSavePresets={handleSavePrompts}
+        onResetDefaultPrompts={handleResetDefaultPrompts}
+        theme={theme}
+        onChangeTheme={setTheme}
+        fontSize={fontSize}
+        onChangeFontSize={setFontSize}
+        fontStyle={fontStyle}
+        onChangeFontStyle={setFontStyle}
+        wordGoal={wordGoal}
+        onChangeWordGoal={setWordGoal}
+        userDataPath={appInfo?.userDataPath}
+        onShowToast={showToast}
+      />
+
+      <SnapshotDialog
+        open={snapshotDialogOpen}
+        projectId={project.id}
+        chapter={activeChapter}
+        onClose={() => setSnapshotDialogOpen(false)}
+        onRestoreContent={handleRestoreSnapshot}
+        onShowToast={showToast}
+      />
+
+      <TrashDialog
+        open={trashDialogOpen}
+        deletedChapters={project.deletedChapters ?? []}
+        onClose={() => setTrashDialogOpen(false)}
+        onRestore={handleRestoreDeletedChapter}
+        onPermanentDelete={handlePermanentDeleteChapter}
+        onEmptyTrash={handleEmptyTrash}
+      />
+
+      {toast && (
+        <div
+          className="toast"
+          role="status"
+          aria-live="polite"
+          onClick={() => setToast(null)}
+          title="点击立即关闭提示"
+        >
+          {toast.text}
+        </div>
+      )}
+    </div>
+  );
+}
