@@ -35,20 +35,28 @@ import {
   type QuickPlayInspirationMode,
   type QuickPlayLengthId,
   type QuickPlayMoodId,
+  type QuickPlayVariationKind,
 } from '../../types/quickPlay';
 import {
   createPendingQuickPlayBook,
+  createQuickPlayVariantBook,
   formatQuickPlayBookAsTxt,
+  getQuickPlayFamily,
   loadQuickPlayBooks,
+  matchQuickPlayGenreId,
   pickQuickPlayInspiration,
   planQuickPlayNextChapter,
   planQuickPlayOpening,
+  QUICK_PLAY_VARIATION_LABELS,
   saveQuickPlayBooks,
   streamQuickPlayChapter,
   streamQuickPlayFirstChapter,
 } from '../../utils/quickPlayEngine';
+import { beginTask, endTask, updateTask } from '../../utils/backgroundJobs';
+import { resolveTaskProfileId } from '../../utils/taskProfiles';
 
 interface QuickPlayPageProps {
+  visible: boolean;
   aiSettings: AiSettings;
   aiNeedsKey: boolean;
   fontSize: number;
@@ -59,11 +67,26 @@ interface QuickPlayPageProps {
   onPromoteToProject: (book: QuickPlayBook) => Promise<string | null>;
   onBackToEditor: () => void;
   onShowToast: (msg: string) => void;
+  incomingSeed?: {
+    title: string;
+    idea: string;
+    genre: string;
+    tags: string;
+  } | null;
+  onSeedConsumed?: () => void;
 }
 
 const TWIST_ICONS = [Zap, Flame, Moon];
+const VARIATION_MENU_ORDER: QuickPlayVariationKind[] = [
+  'protagonist',
+  'golden_finger',
+  'world',
+  'reopen',
+  'branch',
+];
 
 export function QuickPlayPage({
+  visible,
   aiSettings,
   aiNeedsKey,
   fontSize,
@@ -74,6 +97,8 @@ export function QuickPlayPage({
   onPromoteToProject,
   onBackToEditor,
   onShowToast,
+  incomingSeed,
+  onSeedConsumed,
 }: QuickPlayPageProps) {
   const [books, setBooks] = useState<QuickPlayBook[]>(() => loadQuickPlayBooks());
   const [activeBookId, setActiveBookId] = useState<string | null>(() => {
@@ -91,6 +116,10 @@ export function QuickPlayPage({
   const [inspirationMode, setInspirationMode] =
     useState<QuickPlayInspirationMode>('market_sample');
   const [seedHint, setSeedHint] = useState('');
+  const [customProtagonist, setCustomProtagonist] = useState('');
+  const [customGoldenFinger, setCustomGoldenFinger] = useState('');
+  const [variantMenuOpen, setVariantMenuOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
 
   // Reader & generation state
   const [activeChapterIndex, setActiveChapterIndex] = useState(0);
@@ -113,11 +142,37 @@ export function QuickPlayPage({
   const abortRef = useRef<AbortController | null>(null);
   const bgPlanAbortRef = useRef<AbortController | null>(null);
   const readerScrollRef = useRef<HTMLDivElement | null>(null);
-  const plannerProfileId = aiSettings.analysisProfileId || aiSettings.activeProfileId;
+  const variantMenuRef = useRef<HTMLDivElement | null>(null);
+  const consumedSeedRef = useRef<{
+    title: string;
+    idea: string;
+    genre: string;
+    tags: string;
+  } | null>(null);
+  const plannerProfileId = resolveTaskProfileId(
+    aiSettings,
+    'planning',
+    aiSettings.analysisProfileId || aiSettings.activeProfileId
+  );
+  const quickPlayProfileId = resolveTaskProfileId(
+    aiSettings,
+    'quick_play',
+    aiSettings.activeProfileId
+  );
 
   const activeBook = useMemo(
     () => books.find((b) => b.id === activeBookId) ?? null,
     [books, activeBookId]
+  );
+
+  const compareFamily = useMemo(
+    () => (activeBook ? getQuickPlayFamily(books, activeBook.id) : []),
+    [books, activeBook]
+  );
+  const compareEligible = Boolean(
+    activeBook &&
+      activeBook.chapters.length > 0 &&
+      compareFamily.filter((b) => b.chapters.length > 0).length >= 2
   );
 
   // Clamp chapter index when switching books
@@ -144,6 +199,47 @@ export function QuickPlayPage({
       bgPlanAbortRef.current?.abort();
     };
   }, []);
+
+  // 变体菜单：点击外部或按 Esc 关闭
+  useEffect(() => {
+    if (!variantMenuOpen) return;
+    const handleMouseDown = (e: MouseEvent) => {
+      if (variantMenuRef.current && !variantMenuRef.current.contains(e.target as Node)) {
+        setVariantMenuOpen(false);
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setVariantMenuOpen(false);
+    };
+    document.addEventListener('mousedown', handleMouseDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleMouseDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [variantMenuOpen]);
+
+  // 开篇对比：按 Esc 关闭
+  useEffect(() => {
+    if (!compareOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setCompareOpen(false);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [compareOpen]);
+
+  // 将页面已有的阶段提示同步到后台任务注册表
+  useEffect(() => {
+    if (busyPhase !== 'idle') {
+      updateTask('quick_play', {
+        stage: stageHint,
+        label: streamingBookTitle || undefined,
+      });
+    }
+  }, [busyPhase, stageHint, streamingBookTitle]);
 
   const updateBooks = useCallback(
     (updater: (prev: QuickPlayBook[]) => QuickPlayBook[]) => {
@@ -230,6 +326,25 @@ export function QuickPlayPage({
     setSelectedMood(opt.defaultMood);
   };
 
+  // 从拆书模块「选题收藏」带入的选题：自动切品类、填脑洞并回到大厅
+  useEffect(() => {
+    if (!visible || !incomingSeed) return;
+    if (consumedSeedRef.current === incomingSeed) return;
+    consumedSeedRef.current = incomingSeed;
+    handleSelectGenre(
+      matchQuickPlayGenreId(
+        `${incomingSeed.genre} ${incomingSeed.tags} ${incomingSeed.title}`
+      )
+    );
+    const ideaText = incomingSeed.idea.replace(/\s+/g, ' ').trim().slice(0, 160);
+    setSeedHint(`《${incomingSeed.title}》${ideaText}`);
+    setLobbyMode(true);
+    setErrorMsg(null);
+    onShowToast(`已带入选题「${incomingSeed.title}」，点「随便来一本」直接试写`);
+    onSeedConsumed?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [visible, incomingSeed]);
+
   const handleStopGeneration = () => {
     abortRef.current?.abort();
     abortRef.current = null;
@@ -239,33 +354,38 @@ export function QuickPlayPage({
     readerScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  const handleRollNewBook = async () => {
-    if (busyPhase !== 'idle') return;
-    if (aiNeedsKey) {
-      onShowToast('请先配置可用的 AI 模型与 API Key');
-      onOpenModelSettings();
-      return;
-    }
+  const runOpeningFlow = async (
+    initialBook: QuickPlayBook,
+    opts: { skipInspiration: boolean },
+    keepPlanSource?: QuickPlayBook
+  ) => {
+    let workingBook = initialBook;
 
     bgPlanAbortRef.current?.abort();
     bgPlanAbortRef.current = null;
     setBgPlanningFor(null);
 
-    let workingBook = createPendingQuickPlayBook({
-      genreId: selectedGenre,
-      mood: selectedMood,
-      lengthId: selectedLength,
-      seedHint,
-    });
-
     const ac = new AbortController();
     abortRef.current = ac;
+    beginTask({
+      key: 'quick_play',
+      kind: 'quick_play',
+      projectId: '',
+      projectTitle: '耍一本',
+      label: '新书',
+      controller: ac,
+    });
     setErrorMsg(null);
-    updateBooks((prev) => [workingBook, ...prev]);
+    updateBooks((prev) =>
+      prev.some((b) => b.id === workingBook.id)
+        ? prev.map((b) => (b.id === workingBook.id ? workingBook : b))
+        : [workingBook, ...prev]
+    );
     setActiveBookId(workingBook.id);
     setActiveChapterIndex(0);
     setLobbyMode(false);
     setShowInfoDrawer(false);
+    setVariantMenuOpen(false);
     setBusyPhase('planning');
     setStageHint('正在快速构思书名、开局与人物…');
     setStreamingChapterNo(1);
@@ -275,34 +395,70 @@ export function QuickPlayPage({
     setStreamingContent('');
     setReasoningChars(0);
 
+    let plannerSnapshotId: string | undefined;
+    let proseSnapshotId: string | undefined;
+    let taskError: string | null = null;
+
+    const cleanupAborted = () => {
+      updateBooks((prev) => prev.filter((b) => b.id !== workingBook.id));
+      setActiveBookId(null);
+      setLobbyMode(true);
+      onShowToast('已取消生成');
+    };
+
     try {
-      // Stage 0: Lightweight market-sample inspiration (never blocks or fails the roll)
-      if (inspirationMode === 'market_sample') {
-        setStageHint('正在随机抽取一本热门作品作为灵感参考…');
-        const excludeTitles = books
-          .slice(0, 10)
-          .map((b) => b.inspirationRef?.title ?? '')
-          .filter(Boolean);
-        const sampledRef = await pickQuickPlayInspiration({
-          genreId: selectedGenre,
-          excludeTitles,
-          signal: ac.signal,
-        });
-        if (ac.signal.aborted) {
-          updateBooks((prev) => prev.filter((b) => b.id !== workingBook.id));
-          setActiveBookId(null);
-          setLobbyMode(true);
-          onShowToast('已取消生成');
-          return;
-        }
-        if (sampledRef) {
-          workingBook = { ...workingBook, inspirationRef: sampledRef };
-          updateBooks((prev) =>
-            prev.map((b) => (b.id === workingBook.id ? workingBook : b))
-          );
-          setStageHint(`已借势《${sampledRef.title}》看点灵感，正在原创构思…`);
-        } else {
-          setStageHint('未抽到匹配榜单样本，已切换纯 AI 原创构思…');
+      plannerSnapshotId = (
+        await window.inkforge?.createProfileSnapshot(plannerProfileId ?? undefined)
+      )?.snapshotId;
+      proseSnapshotId = (
+        await window.inkforge?.createProfileSnapshot(quickPlayProfileId ?? undefined)
+      )?.snapshotId;
+      // Stage 0: Lightweight inspiration sampling (never blocks or fails the roll)
+      if (!opts.skipInspiration) {
+        if (inspirationMode === 'market_sample') {
+          setStageHint('正在随机抽取一本热门作品作为灵感参考…');
+          const excludeTitles = books
+            .slice(0, 10)
+            .map((b) => b.inspirationRef?.title ?? '')
+            .filter(Boolean);
+          const sampledRef = await pickQuickPlayInspiration({
+            genreId: selectedGenre,
+            excludeTitles,
+            signal: ac.signal,
+          });
+          if (ac.signal.aborted) {
+            cleanupAborted();
+            return;
+          }
+          if (sampledRef) {
+            workingBook = { ...workingBook, inspirationRef: sampledRef };
+            updateBooks((prev) =>
+              prev.map((b) => (b.id === workingBook.id ? workingBook : b))
+            );
+            setStageHint(`已借势《${sampledRef.title}》看点灵感，正在原创构思…`);
+          } else {
+            setStageHint('未抽到匹配榜单样本，已切换纯 AI 原创构思…');
+          }
+        } else if (inspirationMode === 'favourites') {
+          setStageHint('正在从选题收藏里抽取一条选题灵感…');
+          const sampledRef = await pickQuickPlayInspiration({
+            mode: 'favourites',
+            genreId: selectedGenre,
+            signal: ac.signal,
+          });
+          if (ac.signal.aborted) {
+            cleanupAborted();
+            return;
+          }
+          if (sampledRef) {
+            workingBook = { ...workingBook, inspirationRef: sampledRef };
+            updateBooks((prev) =>
+              prev.map((b) => (b.id === workingBook.id ? workingBook : b))
+            );
+            setStageHint(`已从选题收藏抽取「${sampledRef.title}」看点灵感，正在原创构思…`);
+          } else {
+            setStageHint('选题收藏还是空的，已切换纯 AI 原创构思…');
+          }
         }
       }
 
@@ -312,23 +468,50 @@ export function QuickPlayPage({
         const opened = await planQuickPlayOpening({
           book: workingBook,
           profileId: plannerProfileId,
+          profileSnapshotId: plannerSnapshotId,
           signal: ac.signal,
         });
         if (ac.signal.aborted) {
-          updateBooks((prev) => prev.filter((b) => b.id !== workingBook.id));
-          setActiveBookId(null);
-          setLobbyMode(true);
-          onShowToast('已取消生成');
+          cleanupAborted();
           return;
         }
         chapter1Plan = opened.chapter1Plan;
-        workingBook = {
-          ...workingBook,
-          title: opened.bookTitle || workingBook.title,
-          synopsis: opened.synopsis || workingBook.synopsis,
-          worldSetting: opened.worldSetting || workingBook.worldSetting,
-          hiddenArc: opened.hiddenArc || workingBook.hiddenArc,
-        };
+        if (keepPlanSource) {
+          workingBook = {
+            ...workingBook,
+            hiddenArc: opened.hiddenArc || keepPlanSource.hiddenArc,
+            openingPlan: chapter1Plan || keepPlanSource.openingPlan,
+          };
+        } else {
+          workingBook = {
+            ...workingBook,
+            title: opened.bookTitle || workingBook.title,
+            synopsis:
+              opened.synopsis ||
+              workingBook.synopsis ||
+              workingBook.variantSource?.synopsis ||
+              '',
+            worldSetting:
+              opened.worldSetting ||
+              workingBook.worldSetting ||
+              workingBook.variantSource?.worldSetting ||
+              '',
+            hiddenArc: opened.hiddenArc || workingBook.hiddenArc,
+            protagonist: opened.protagonist?.name
+              ? {
+                  ...workingBook.protagonist,
+                  name: opened.protagonist.name,
+                  role: opened.protagonist.role || workingBook.protagonist.role,
+                  trait: opened.protagonist.trait || workingBook.protagonist.trait,
+                }
+              : workingBook.protagonist,
+            goldenFinger:
+              opened.goldenFinger ||
+              workingBook.goldenFinger ||
+              workingBook.variantSource?.goldenFinger,
+            openingPlan: chapter1Plan || workingBook.openingPlan,
+          };
+        }
         setStreamingBookTitle(workingBook.title);
         setStreamingSynopsis(workingBook.synopsis);
         updateBooks((prev) =>
@@ -337,10 +520,7 @@ export function QuickPlayPage({
       } catch {
         // Silent fallback: stream chapter 1 directly without blocking the user
         if (ac.signal.aborted) {
-          updateBooks((prev) => prev.filter((b) => b.id !== workingBook.id));
-          setActiveBookId(null);
-          setLobbyMode(true);
-          onShowToast('已取消生成');
+          cleanupAborted();
           return;
         }
       }
@@ -354,7 +534,8 @@ export function QuickPlayPage({
         await streamQuickPlayFirstChapter({
           book: workingBook,
           chapterPlan: chapter1Plan,
-          profileId: aiSettings.activeProfileId,
+          profileId: quickPlayProfileId,
+          profileSnapshotId: proseSnapshotId,
           signal: ac.signal,
           onStageChange: (hint) => setStageHint(hint),
           onChunk: (parsed, reasoningDelta) => {
@@ -369,10 +550,12 @@ export function QuickPlayPage({
         });
 
       if (chapter.content.trim()) {
+        const finalTitle = keepPlanSource ? keepPlanSource.title : bookTitle;
+        const finalSynopsis = keepPlanSource ? keepPlanSource.synopsis : synopsis;
         const finalizedBook: QuickPlayBook = {
           ...workingBook,
-          title: bookTitle,
-          synopsis,
+          title: finalTitle,
+          synopsis: finalSynopsis,
           chapters: [chapter],
           updatedAt: new Date().toISOString(),
         };
@@ -383,7 +566,7 @@ export function QuickPlayPage({
         if (aborted) {
           onShowToast('已停止生成，已保留当前已写正文');
         } else {
-          onShowToast(`《${bookTitle}》第一章已出炉，后台开始构思第 2 章`);
+          onShowToast(`《${finalTitle}》第一章已出炉，后台开始构思第 2 章`);
           triggerBackgroundNextPlan(finalizedBook);
         }
       } else {
@@ -400,9 +583,13 @@ export function QuickPlayPage({
       setLobbyMode(true);
       if (!ac.signal.aborted) {
         const msg = err instanceof Error ? err.message : String(err);
+        taskError = msg;
         setErrorMsg(msg);
       }
     } finally {
+      if (plannerSnapshotId) await window.inkforge?.releaseProfileSnapshot(plannerSnapshotId).catch(() => undefined);
+      if (proseSnapshotId) await window.inkforge?.releaseProfileSnapshot(proseSnapshotId).catch(() => undefined);
+      endTask('quick_play', { error: ac.signal.aborted ? null : taskError });
       if (abortRef.current === ac) {
         abortRef.current = null;
       }
@@ -415,6 +602,28 @@ export function QuickPlayPage({
       setStreamingContent('');
       setReasoningChars(0);
     }
+  };
+
+  const handleRollNewBook = async () => {
+    if (busyPhase !== 'idle') return;
+    if (aiNeedsKey) {
+      onShowToast('请先配置可用的 AI 模型与 API Key');
+      onOpenModelSettings();
+      return;
+    }
+
+    const workingBook = createPendingQuickPlayBook({
+      genreId: selectedGenre,
+      mood: selectedMood,
+      lengthId: selectedLength,
+      seedHint,
+      customProtagonist: inspirationMode === 'custom' ? customProtagonist : undefined,
+      customGoldenFinger: inspirationMode === 'custom' ? customGoldenFinger : undefined,
+    });
+
+    await runOpeningFlow(workingBook, {
+      skipInspiration: inspirationMode === 'pure_ai',
+    });
   };
 
   const handleGenerateChapter = async (
@@ -451,6 +660,14 @@ export function QuickPlayPage({
 
     const ac = new AbortController();
     abortRef.current = ac;
+    beginTask({
+      key: 'quick_play',
+      kind: 'quick_play',
+      projectId: '',
+      projectTitle: '耍一本',
+      label: targetBook.title || '续写',
+      controller: ac,
+    });
     setErrorMsg(null);
     setBusyPhase('chapter');
     setStageHint(
@@ -467,14 +684,20 @@ export function QuickPlayPage({
     }
     scrollReaderToTop();
 
+    let proseSnapshotId: string | undefined;
+    let taskError: string | null = null;
     try {
+      proseSnapshotId = (
+        await window.inkforge?.createProfileSnapshot(quickPlayProfileId ?? undefined)
+      )?.snapshotId;
       const { chapter, aborted } = await streamQuickPlayChapter({
         book: targetBook,
         chapterNo,
         chapterPlan: usablePrePlan,
         userDirection: direction || undefined,
         previousChapters: prevChapters,
-        profileId: aiSettings.activeProfileId,
+        profileId: quickPlayProfileId,
+        profileSnapshotId: proseSnapshotId,
         signal: ac.signal,
         onStageChange: (hint) => setStageHint(hint),
         onChunk: (title, body, reasoningDelta) => {
@@ -523,9 +746,12 @@ export function QuickPlayPage({
     } catch (err) {
       if (!ac.signal.aborted) {
         const msg = err instanceof Error ? err.message : String(err);
+        taskError = msg;
         setErrorMsg(msg);
       }
     } finally {
+      if (proseSnapshotId) await window.inkforge?.releaseProfileSnapshot(proseSnapshotId).catch(() => undefined);
+      endTask('quick_play', { error: ac.signal.aborted ? null : taskError });
       if (abortRef.current === ac) {
         abortRef.current = null;
       }
@@ -535,6 +761,35 @@ export function QuickPlayPage({
       setStreamingTitle('');
       setStreamingContent('');
       setReasoningChars(0);
+    }
+  };
+
+  const handleCreateVariant = (kind: QuickPlayVariationKind) => {
+    if (!activeBook || busyPhase !== 'idle') return;
+    if (aiNeedsKey) {
+      onShowToast('请先配置可用的 AI 模型与 API Key');
+      onOpenModelSettings();
+      return;
+    }
+    setVariantMenuOpen(false);
+    const sourceBook = activeBook;
+    const variant = createQuickPlayVariantBook(sourceBook, kind, activeChapterIndex);
+    updateBooks((prev) => [variant, ...prev]);
+    setActiveBookId(variant.id);
+    setShowInfoDrawer(false);
+    onShowToast(
+      `已基于《${sourceBook.title}》创建「${QUICK_PLAY_VARIATION_LABELS[kind]}」版本…`
+    );
+    if (kind === 'branch') {
+      setActiveChapterIndex(variant.chapters.length - 1);
+      void handleGenerateChapter(variant, 'next', variant.variationHint);
+    } else {
+      setActiveChapterIndex(0);
+      void runOpeningFlow(
+        variant,
+        { skipInspiration: true },
+        kind === 'reopen' ? sourceBook : undefined
+      );
     }
   };
 
@@ -551,6 +806,18 @@ export function QuickPlayPage({
       if (!fallback) setLobbyMode(true);
     }
     onShowToast('已从我的书摊移除');
+  };
+
+  const handleCompareDelete = (memberId: string) => {
+    const rootId = compareFamily[0]?.id;
+    const remaining = books.filter((b) => b.id !== memberId);
+    handleDeleteBook(memberId);
+    if (rootId) {
+      const withContent = getQuickPlayFamily(remaining, rootId).filter(
+        (b) => b.chapters.length > 0
+      );
+      if (withContent.length < 2) setCompareOpen(false);
+    }
   };
 
   const handleExportBookTxt = async (book: QuickPlayBook) => {
@@ -631,6 +898,15 @@ export function QuickPlayPage({
   const selectedGenreOption = getGenreOption(selectedGenre);
   const selectedLengthOption = getLengthOption(selectedLength);
 
+  const describeVariantOrigin = (book: QuickPlayBook): string => {
+    const source = books.find((b) => b.id === book.variantOf);
+    return `变体 · ${book.variationLabel ?? ''}${
+      book.branchFromChapterNo ? `（第 ${book.branchFromChapterNo} 章后）` : ''
+    }，源自《${source?.title || '原书'}》`;
+  };
+
+  if (!visible) return null;
+
   return (
     <div className="quickplay-shell">
       {showShelf && (
@@ -646,6 +922,7 @@ export function QuickPlayPage({
               className="btn-primary-sm"
               disabled={busyPhase !== 'idle'}
               onClick={() => {
+                setVariantMenuOpen(false);
                 setErrorMsg(null);
                 setLobbyMode(true);
               }}
@@ -675,6 +952,7 @@ export function QuickPlayPage({
                     className={`quickplay-book-card ${isSelected ? 'active' : ''}`}
                     onClick={() => {
                       if (busyPhase !== 'idle') return;
+                      setVariantMenuOpen(false);
                       setActiveBookId(book.id);
                       setActiveChapterIndex(Math.max(0, book.chapters.length - 1));
                       setLobbyMode(false);
@@ -684,6 +962,7 @@ export function QuickPlayPage({
                     tabIndex={0}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' && busyPhase === 'idle') {
+                        setVariantMenuOpen(false);
                         setActiveBookId(book.id);
                         setActiveChapterIndex(Math.max(0, book.chapters.length - 1));
                         setLobbyMode(false);
@@ -706,6 +985,15 @@ export function QuickPlayPage({
                     </div>
                     <div className="quickplay-book-card-meta">
                       <span className="quickplay-genre-tag">{book.genreLabel}</span>
+                      {book.variantOf && (
+                        <span className="quickplay-variant-badge">
+                          {`${book.variationLabel ?? ''}${
+                            book.branchFromChapterNo
+                              ? `（第 ${book.branchFromChapterNo} 章后）`
+                              : ''
+                          }`}
+                        </span>
+                      )}
                       <span>
                         {book.chapters.length} 章 · {totalWords.toLocaleString()} 字
                       </span>
@@ -817,6 +1105,59 @@ export function QuickPlayPage({
           <div className="quickplay-toolbar-right">
             {!lobbyMode && activeBook && (
               <>
+                {compareEligible && (
+                  <button
+                    type="button"
+                    className="btn-secondary-sm quickplay-compare-btn"
+                    disabled={busyPhase !== 'idle'}
+                    title="并排对比这本书及其变体的开篇，挑一本继续看"
+                    onClick={() => {
+                      setVariantMenuOpen(false);
+                      setCompareOpen(true);
+                    }}
+                  >
+                    开篇对比
+                  </button>
+                )}
+                {activeBook.chapters.length > 0 && (
+                  <div className="quickplay-variant-wrap" ref={variantMenuRef}>
+                    <button
+                      type="button"
+                      className="btn-secondary-sm quickplay-variant-btn"
+                      disabled={busyPhase !== 'idle'}
+                      title="基于这本书换主角 / 换金手指 / 换世界 / 重开 / 平行分支，生成一本新书"
+                      onClick={() => setVariantMenuOpen((v) => !v)}
+                    >
+                      变体
+                    </button>
+                    {variantMenuOpen && (
+                      <div className="quickplay-variant-menu" role="menu">
+                        {VARIATION_MENU_ORDER.map((kind) => {
+                          const isBranch = kind === 'branch';
+                          const branchDisabled = isBranch && activeChapterIndex === 0;
+                          return (
+                            <button
+                              key={kind}
+                              type="button"
+                              role="menuitem"
+                              disabled={branchDisabled}
+                              title={
+                                isBranch && branchDisabled
+                                  ? '翻到第 2 章或之后才能分支'
+                                  : undefined
+                              }
+                              onClick={() => handleCreateVariant(kind)}
+                            >
+                              {isBranch
+                                ? `平行剧情分支（第 ${activeChapterIndex + 1} 章后）`
+                                : QUICK_PLAY_VARIATION_LABELS[kind]}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
                 <button
                   type="button"
                   className={`notes-toggle-btn ${showInfoDrawer ? 'active' : ''}`}
@@ -1003,7 +1344,47 @@ export function QuickPlayPage({
                         >
                           纯 AI 自由脑洞
                         </button>
+                        <button
+                          type="button"
+                          className={`quickplay-pill ${
+                            inspirationMode === 'favourites' ? 'active' : ''
+                          }`}
+                          title="从拆书模块「选题收藏」里随机抽一条选题作为灵感"
+                          onClick={() => setInspirationMode('favourites')}
+                        >
+                          从选题收藏抽一个
+                        </button>
+                        <button
+                          type="button"
+                          className={`quickplay-pill ${
+                            inspirationMode === 'custom' ? 'active' : ''
+                          }`}
+                          title="由你指定主角与金手指，AI 围绕它们开书"
+                          onClick={() => setInspirationMode('custom')}
+                        >
+                          自定主角与金手指
+                        </button>
                       </div>
+                      {inspirationMode === 'custom' && (
+                        <div className="quickplay-custom-fields">
+                          <input
+                            type="text"
+                            className="quickplay-seed-input quickplay-custom-input"
+                            aria-label="自定义主角"
+                            value={customProtagonist}
+                            onChange={(e) => setCustomProtagonist(e.target.value)}
+                            placeholder="落魄账房沈砚，嘴硬心软"
+                          />
+                          <input
+                            type="text"
+                            className="quickplay-seed-input quickplay-custom-input"
+                            aria-label="自定义金手指"
+                            value={customGoldenFinger}
+                            onChange={(e) => setCustomGoldenFinger(e.target.value)}
+                            placeholder="能看见别人头顶的寿命倒计时"
+                          />
+                        </div>
+                      )}
                     </div>
                   </section>
 
@@ -1051,6 +1432,11 @@ export function QuickPlayPage({
               {/* Collapsible Book Bible Info Drawer */}
               {showInfoDrawer && (
                 <div className="quickplay-info-drawer">
+                  {activeBook.variantOf && (
+                    <div className="quickplay-variant-origin">
+                      {describeVariantOrigin(activeBook)}
+                    </div>
+                  )}
                   <div className="quickplay-info-grid">
                     <div className="quickplay-info-block">
                       <h4>
@@ -1081,7 +1467,8 @@ export function QuickPlayPage({
                       )}
                     </div>
                     {(activeBook.protagonist.name ||
-                      activeBook.supportingCast.length > 0) && (
+                      activeBook.supportingCast.length > 0 ||
+                      Boolean(activeBook.goldenFinger)) && (
                       <div className="quickplay-info-block">
                         <h4>主要人物</h4>
                         <ul className="quickplay-cast-list">
@@ -1094,6 +1481,12 @@ export function QuickPlayPage({
                               ：{activeBook.protagonist.trait}
                             </li>
                           )}
+                          <li>
+                            <strong>
+                              {activeBook.genreId === 'serious_lit' ? '核心依仗' : '金手指'}
+                            </strong>
+                            ：{activeBook.goldenFinger?.trim() || '未设定'}
+                          </li>
                           {activeBook.supportingCast.map((c, i) => (
                             <li key={i}>
                               <strong>{c.name}</strong>
@@ -1372,6 +1765,136 @@ export function QuickPlayPage({
           )}
         </div>
       </main>
+
+      {compareOpen && activeBook && compareFamily.length > 0 && (
+        <div
+          className="quickplay-compare-overlay"
+          role="dialog"
+          aria-label="开篇对比"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setCompareOpen(false);
+          }}
+        >
+          <div className="quickplay-compare-panel">
+            <div className="quickplay-compare-header">
+              <h2>开篇对比 · {compareFamily.length} 个版本</h2>
+              <button
+                type="button"
+                className="btn-secondary-sm"
+                aria-label="关闭对比"
+                onClick={() => setCompareOpen(false)}
+              >
+                关闭
+              </button>
+            </div>
+            <div className="quickplay-compare">
+              {compareFamily.map((member, idx) => {
+                const isRoot = idx === 0;
+                const firstContent = member.chapters[0]?.content ?? '';
+                const paragraphs = firstContent
+                  .replace(/\r\n/g, '\n')
+                  .split(/\n+/)
+                  .map((p) => p.trim())
+                  .filter(Boolean);
+                const totalWords = member.chapters.reduce(
+                  (sum, ch) => sum + countTextWords(ch.content).total,
+                  0
+                );
+                const protagonistText = member.protagonist.name
+                  ? `${member.protagonist.name}${
+                      member.protagonist.role ? `（${member.protagonist.role}）` : ''
+                    }`
+                  : '未设定';
+                const goldenLabel =
+                  member.genreId === 'serious_lit' ? '核心依仗' : '金手指';
+                return (
+                  <article
+                    key={member.id}
+                    className={`quickplay-compare-col ${
+                      activeBook.id === member.id ? 'is-active' : ''
+                    }`}
+                  >
+                    <div className="quickplay-compare-badges">
+                      <span className="quickplay-compare-badge">
+                        {isRoot
+                          ? '原作'
+                          : `${member.variationLabel ?? '变体'}${
+                              member.branchFromChapterNo
+                                ? `（第 ${member.branchFromChapterNo} 章后）`
+                                : ''
+                            }`}
+                      </span>
+                    </div>
+                    <h3>{member.title}</h3>
+                    <p className="quickplay-compare-synopsis">
+                      {member.synopsis?.trim() || '暂无简介'}
+                    </p>
+                    <div className="quickplay-compare-meta">
+                      <span>
+                        <strong>主角：</strong>
+                        {protagonistText}
+                      </span>
+                      <span>
+                        <strong>{goldenLabel}：</strong>
+                        {member.goldenFinger?.trim() || '未设定'}
+                      </span>
+                    </div>
+                    <div className="quickplay-compare-world">
+                      {member.worldSetting?.trim() || '未设定'}
+                    </div>
+                    <div className="quickplay-compare-chapter">
+                      {paragraphs.length > 0 ? (
+                        paragraphs.map((para, pIdx) => <p key={pIdx}>{para}</p>)
+                      ) : (
+                        <span className="quickplay-compare-empty">尚无正文</span>
+                      )}
+                    </div>
+                    <span className="quickplay-compare-words">
+                      字数：{totalWords.toLocaleString()}
+                    </span>
+                    <div className="quickplay-compare-actions">
+                      <button
+                        type="button"
+                        className="btn-primary-sm"
+                        aria-label={`看这本：《${member.title}》`}
+                        onClick={() => {
+                          setCompareOpen(false);
+                          setActiveBookId(member.id);
+                          setActiveChapterIndex(0);
+                          scrollReaderToTop();
+                        }}
+                      >
+                        看这本
+                      </button>
+                      <button
+                        type="button"
+                        className="btn-secondary-sm"
+                        disabled={
+                          member.chapters.length === 0 ||
+                          promoting ||
+                          busyPhase !== 'idle'
+                        }
+                        onClick={() => void handlePromoteBook(member)}
+                      >
+                        {member.promotedProjectId ? '再存一份' : '转为正式作品'}
+                      </button>
+                      {!isRoot && (
+                        <button
+                          type="button"
+                          className="btn-danger-sm"
+                          onClick={() => handleCompareDelete(member.id)}
+                        >
+                          删除
+                        </button>
+                      )}
+                    </div>
+                  </article>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

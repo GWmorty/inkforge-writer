@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { basename, extname, join } from 'node:path';
 import type {
+  AiDraft,
   ChapterSnapshot,
   CreateProjectInput,
   ProjectData,
@@ -50,11 +51,13 @@ export class LocalStorageService {
   private readonly dataDir: string;
   private readonly projectsDir: string;
   private readonly snapshotsDir: string;
+  private readonly draftsDir: string;
 
   constructor(baseUserDataPath: string) {
     this.dataDir = join(baseUserDataPath, 'inkforge-data');
     this.projectsDir = join(this.dataDir, 'projects');
     this.snapshotsDir = join(this.dataDir, 'snapshots');
+    this.draftsDir = join(this.dataDir, 'drafts');
     this.ensureDirs();
     this.seedIfEmpty();
   }
@@ -66,6 +69,7 @@ export class LocalStorageService {
   private ensureDirs(): void {
     mkdirSync(this.projectsDir, { recursive: true });
     mkdirSync(this.snapshotsDir, { recursive: true });
+    mkdirSync(this.draftsDir, { recursive: true });
   }
 
   private getProjectPath(id: string): string {
@@ -209,6 +213,7 @@ export class LocalStorageService {
       storyArcs: Array.isArray(parsed.storyArcs) ? parsed.storyArcs : [],
       relations: Array.isArray(parsed.relations) ? parsed.relations : [],
       stateTimeline: Array.isArray(parsed.stateTimeline) ? parsed.stateTimeline : [],
+      guidanceRules: Array.isArray(parsed.guidanceRules) ? parsed.guidanceRules : [],
       styleGuard: parsed.styleGuard,
       storyBrief: parsed.storyBrief,
     };
@@ -338,6 +343,35 @@ export class LocalStorageService {
     const existing = this.listSnapshots(projectId, chapterId);
     const next = existing.filter((s) => s.id !== snapshotId);
     this.writeAtomicJson(this.getSnapshotPath(projectId, chapterId), next);
+    return next;
+  }
+
+  private getDraftPath(projectId: string, chapterId: string): string {
+    assertValidId(projectId);
+    assertValidId(chapterId);
+    const dir = join(this.draftsDir, projectId);
+    mkdirSync(dir, { recursive: true });
+    return join(dir, `${chapterId}.json`);
+  }
+
+  listAiDrafts(projectId: string, chapterId: string): AiDraft[] {
+    const filePath = this.getDraftPath(projectId, chapterId);
+    if (!existsSync(filePath)) return [];
+    try {
+      const raw = readFileSync(filePath, 'utf-8');
+      const parsed = JSON.parse(raw) as AiDraft[];
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  saveAiDrafts(projectId: string, chapterId: string, drafts: AiDraft[]): AiDraft[] {
+    const sorted = [...drafts].sort(
+      (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
+    );
+    const next = sorted.slice(0, 20);
+    this.writeAtomicJson(this.getDraftPath(projectId, chapterId), next);
     return next;
   }
 }

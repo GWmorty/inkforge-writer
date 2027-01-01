@@ -53,6 +53,7 @@ import {
 } from '../../prompts/bookCreationPrompts';
 import { ensureProjectBookBible } from '../../utils/briefBuilder';
 import { runStructuredJsonPrompt } from '../../utils/jsonHelper';
+import { resolveTaskProfileId } from '../../utils/taskProfiles';
 import { AutoResizeTextarea } from '../AutoResizeTextarea';
 import { ModalDialog } from '../ModalDialog';
 
@@ -472,7 +473,7 @@ export function StoryBibleModal({
         });
         const { data } = await runStructuredJsonPrompt<AiBibleFillPayload>({
           taskLabel: `设定工作台定向调整(${scopeLabel})`,
-          profileId: aiSettings.activeProfileId,
+          profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
           messages: [
             { role: 'system', content: preset.systemPrompt },
             { role: 'user', content: userText },
@@ -503,7 +504,7 @@ export function StoryBibleModal({
 
         const { data } = await runStructuredJsonPrompt<AiBibleFillPayload>({
           taskLabel: `作品设定台AI补全(${scopeLabel})`,
-          profileId: aiSettings.activeProfileId,
+          profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt },

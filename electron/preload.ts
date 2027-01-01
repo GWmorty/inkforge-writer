@@ -9,12 +9,14 @@ import type {
   FetchModelsResult,
   FreeModeState,
   ModelProfile,
+  ProfileSnapshotResult,
   StreamChunkEvent,
   StreamDoneEvent,
   StreamErrorEvent,
   StreamRequestInput,
 } from '../src/types/ai';
 import type {
+  AiDraft,
   ChapterSnapshot,
   CreateProjectInput,
   ExportFileInput,
@@ -63,6 +65,14 @@ contextBridge.exposeInMainWorld('inkforge', {
   exportFile: (input: ExportFileInput): Promise<ExportFileResult> =>
     ipcRenderer.invoke('storage:exportFile', input),
 
+  // 每日创作统计
+  recordWritingStats: (projectId: string, wordCount: number): Promise<void> =>
+    ipcRenderer.invoke('stats:record', projectId, wordCount),
+  getWritingStats: (
+    days: number
+  ): Promise<{ days: Array<{ date: string; chars: number }>; streak: number }> =>
+    ipcRenderer.invoke('stats:get', days),
+
   // Multi-model AI & SSE streaming
   getAiSettings: (): Promise<AiSettings> => ipcRenderer.invoke('ai:getSettings'),
   saveAiSettings: (settings: AiSettings): Promise<AiSettings> =>
@@ -71,6 +81,10 @@ contextBridge.exposeInMainWorld('inkforge', {
     ipcRenderer.invoke('ai:fetchModels', profile),
   testModelConnection: (profile: ModelProfile): Promise<ConnectionTestResult> =>
     ipcRenderer.invoke('ai:testConnection', profile),
+  createProfileSnapshot: (profileId?: string): Promise<ProfileSnapshotResult | null> =>
+    ipcRenderer.invoke('ai:createProfileSnapshot', profileId),
+  releaseProfileSnapshot: (snapshotId: string): Promise<void> =>
+    ipcRenderer.invoke('ai:releaseProfileSnapshot', snapshotId),
   startAiStream: (
     input: StreamRequestInput
   ): Promise<{ started: boolean; profileName?: string; model?: string }> =>
@@ -105,6 +119,13 @@ contextBridge.exposeInMainWorld('inkforge', {
     return () => ipcRenderer.removeListener('ai:streamError', listener);
   },
 
+  notifyFlushed: (): Promise<void> => ipcRenderer.invoke('app:flushed'),
+  onRequestFlush: (handler: () => void): (() => void) => {
+    const listener = () => handler();
+    ipcRenderer.on('app:request-flush', listener);
+    return () => ipcRenderer.removeListener('app:request-flush', listener);
+  },
+
   // Prompt presets
   listPrompts: (): Promise<PromptPreset[]> => ipcRenderer.invoke('prompts:list'),
   savePrompts: (presets: PromptPreset[]): Promise<PromptPreset[]> =>
@@ -128,4 +149,13 @@ contextBridge.exposeInMainWorld('inkforge', {
     snapshotId: string
   ): Promise<ChapterSnapshot[]> =>
     ipcRenderer.invoke('snapshots:delete', projectId, chapterId, snapshotId),
+
+  // AI 草稿版本
+  listAiDrafts: (projectId: string, chapterId: string): Promise<AiDraft[]> =>
+    ipcRenderer.invoke('drafts:list', projectId, chapterId),
+  saveAiDrafts: (
+    projectId: string,
+    chapterId: string,
+    drafts: AiDraft[]
+  ): Promise<AiDraft[]> => ipcRenderer.invoke('drafts:save', projectId, chapterId, drafts),
 });

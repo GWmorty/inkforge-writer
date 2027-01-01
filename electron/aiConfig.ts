@@ -1,7 +1,21 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AiSettings, ModelProfile } from '../src/types/ai';
+import { TASK_ROLE_LABELS, type AiSettings, type ModelProfile, type TaskRole } from '../src/types/ai';
+
+function normalizeTaskProfiles(raw: unknown): Partial<Record<TaskRole, string | null>> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const source = raw as Record<string, unknown>;
+  const result: Partial<Record<TaskRole, string | null>> = {};
+  for (const role of Object.keys(TASK_ROLE_LABELS) as TaskRole[]) {
+    if (!(role in source)) continue;
+    const value = source[role];
+    if (value === null || typeof value === 'string') {
+      result[role] = value;
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
 
 export class AiConfigService {
   private readonly filePath: string;
@@ -68,10 +82,12 @@ export class AiConfigService {
       const profiles = Array.isArray(parsed.profiles) ? parsed.profiles : [];
       const activeExists = profiles.some((p) => p.id === parsed.activeProfileId);
       const analysisExists = profiles.some((p) => p.id === parsed.analysisProfileId);
+      const taskProfiles = normalizeTaskProfiles(parsed.taskProfiles);
       return {
         profiles,
         activeProfileId: activeExists ? parsed.activeProfileId : profiles[0]?.id ?? null,
         analysisProfileId: analysisExists ? parsed.analysisProfileId : null,
+        ...(taskProfiles ? { taskProfiles } : {}),
       };
     } catch {
       return {
@@ -97,6 +113,8 @@ export class AiConfigService {
       activeProfileId: settings.activeProfileId,
       analysisProfileId: settings.analysisProfileId,
     };
+    const taskProfiles = normalizeTaskProfiles(settings.taskProfiles);
+    if (taskProfiles) normalized.taskProfiles = taskProfiles;
 
     if (
       normalized.activeProfileId &&

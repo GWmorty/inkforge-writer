@@ -8,9 +8,10 @@ import {
   type QuickPlayInspirationRef,
   type QuickPlayLengthId,
   type QuickPlayMoodId,
+  type QuickPlayVariationKind,
 } from '../types/quickPlay';
 import { countTextWords, type ProjectData } from '../types/models';
-import type { Book, Study, Summary } from '../types/research';
+import type { Book, Study, Summary, Topic } from '../types/research';
 import { runAiStreamOnce } from './streamRunner';
 
 const STORAGE_KEY = 'inkforge.quickplay.books.v1';
@@ -113,10 +114,30 @@ function pickRandomOne<T>(items: T[]): T | null {
   return items[Math.floor(Math.random() * items.length)] ?? null;
 }
 
+export function matchQuickPlayGenreId(text: string): QuickPlayGenreId {
+  const hay = String(text ?? '');
+  let best: QuickPlayGenreId = 'random';
+  let bestScore = 0;
+  for (const [genreId, keywords] of Object.entries(GENRE_MATCH_KEYWORDS) as Array<
+    [Exclude<QuickPlayGenreId, 'random'>, string[]]
+  >) {
+    let score = 0;
+    for (const kw of keywords) {
+      if (hay.includes(kw)) score += 1;
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      best = genreId;
+    }
+  }
+  return bestScore > 0 ? best : 'random';
+}
+
 export interface PickInspirationOptions {
   genreId: QuickPlayGenreId;
   excludeTitles?: string[];
   signal?: AbortSignal;
+  mode?: 'market_sample' | 'favourites';
 }
 
 export async function pickQuickPlayInspiration(
@@ -135,6 +156,47 @@ export async function pickQuickPlayInspiration(
     }
     return out;
   };
+
+  // 从拆书模块「选题收藏」（mode 为 作品/选题）里随机抽一条选题，不联网、不走榜单
+  if (options.mode === 'favourites') {
+    try {
+      if (!window.inkforge?.research) return null;
+      if (options.signal?.aborted) return null;
+      const summaries = (await window.inkforge.research('list')) as Summary[];
+      if (options.signal?.aborted) return null;
+      const recent = (Array.isArray(summaries) ? summaries : [])
+        .filter((rec) => rec && (rec.mode === '作品' || rec.mode === '选题'))
+        .sort((a, b) => String(b.date ?? '').localeCompare(String(a.date ?? '')))
+        .slice(0, 12);
+      const topics: Topic[] = [];
+      for (const rec of recent) {
+        if (options.signal?.aborted) return null;
+        try {
+          const study = (await window.inkforge.research('load', rec.id)) as Study;
+          if (Array.isArray(study?.topics)) {
+            for (const t of study.topics) {
+              if (t && t.title) topics.push(t);
+            }
+          }
+        } catch {
+          // Skip unreadable record
+        }
+      }
+      if (options.signal?.aborted) return null;
+      const chosen = pickRandomOne(topics);
+      if (!chosen) return null;
+      return {
+        title: chosen.title,
+        platform: '我的选题收藏',
+        genre: chosen.genre,
+        tags: chosen.tags,
+        intro: chosen.idea,
+        sourceKind: 'local_library',
+      };
+    } catch {
+      return null;
+    }
+  }
 
   try {
     const now = Date.now();
@@ -348,6 +410,8 @@ export interface CreateQuickPlayBookOptions {
   lengthId: QuickPlayLengthId;
   seedHint?: string;
   inspirationRef?: QuickPlayInspirationRef;
+  customProtagonist?: string;
+  customGoldenFinger?: string;
 }
 
 export function createPendingQuickPlayBook(
@@ -381,6 +445,8 @@ export function createPendingQuickPlayBook(
     narrativeVoice: concreteGenre.styleGuide,
     seedHint: options.seedHint?.trim() || undefined,
     inspirationRef: options.inspirationRef,
+    customProtagonist: options.customProtagonist?.trim() || undefined,
+    customGoldenFinger: options.customGoldenFinger?.trim() || undefined,
     chapters: [],
     createdAt: now,
     updatedAt: now,
@@ -423,11 +489,35 @@ export interface OpeningPlanResult {
   worldSetting?: string;
   chapter1Plan?: string;
   hiddenArc?: string;
+  protagonist?: { name: string; role: string; trait: string };
+  goldenFinger?: string;
+  openingPlan?: string;
+}
+
+function parseProtagonistBlock(
+  raw: string
+): { name: string; role: string; trait: string } | undefined {
+  const text = raw.replace(/\r\n/g, '\n').trim();
+  if (!text) return undefined;
+  const match = text.match(/^([^，,、：:\s]+)(?:[，,、：:\s]+([\s\S]*))?$/);
+  const name = (match?.[1] ?? '').trim();
+  if (!name) return undefined;
+  const rest = (match?.[2] ?? '').replace(/\s*\n\s*/g, ' ').trim();
+  if (!rest) {
+    return { name, role: '', trait: '' };
+  }
+  const firstSegment = rest.split(/[，,、；;]/)[0]?.trim() ?? '';
+  return {
+    name,
+    role: firstSegment,
+    trait: rest,
+  };
 }
 
 export async function planQuickPlayOpening(options: {
   book: QuickPlayBook;
   profileId?: string | null;
+  profileSnapshotId?: string;
   signal?: AbortSignal;
 }): Promise<OpeningPlanResult> {
   const { book } = options;
@@ -440,7 +530,9 @@ export async function planQuickPlayOpening(options: {
     '不要输出 JSON，不要写解释，不要写长篇大纲，尽量按以下标签各写一两句话：',
     '【书名】有辨识度的书名（不带书名号）',
     '【简介】40-80字核心看点',
-    '【主角与背景】主角姓名、处境与核心设定',
+    '【主角】主角姓名＋身份＋一句话性格（例：沈砚，落魄账房，嘴硬心软）',
+    '【金手指】主角的核心优势/系统/异能/依仗，一句话（严肃文学写「核心依仗」，禁止系统流）',
+    '【背景】世界与处境一两句',
     '【第一章要点】开篇场景、核心冲突与收尾落点（3-4拍短句）',
     '【后续方向】一句话主线悬念，供后续章节参考',
     isSeriousLit
@@ -448,10 +540,41 @@ export async function planQuickPlayOpening(options: {
       : '注意：拒绝“叶辰/林枫/苏清雪”等泛滥模板名，开局直接落入具体事件。',
   ].join('\n');
 
+  const variantSource = book.variantSource;
+  const originalBlock = variantSource
+    ? [
+        '【原作设定】',
+        `书名：${variantSource.title.trim() || '无'}`,
+        `简介：${variantSource.synopsis.trim() || '无'}`,
+        `主角：${
+          variantSource.protagonist.name.trim()
+            ? `${variantSource.protagonist.name.trim()}${
+                variantSource.protagonist.role.trim()
+                  ? `（${variantSource.protagonist.role.trim()}）`
+                  : ''
+              }——${variantSource.protagonist.trait.trim() || '无'}`
+            : '无'
+        }`,
+        `金手指：${(variantSource.goldenFinger ?? '').trim() || '无'}`,
+        `世界背景：${variantSource.worldSetting.trim() || '无'}`,
+      ].join('\n')
+    : '';
+  const variationLine = book.variationHint
+    ? `【变体要求】${book.variationHint}${
+        variantSource
+          ? '（请严格按要求决定哪些沿用【原作设定】、哪些更换：要求保留的部分必须与原作一致，要求更换的部分必须明显不同）'
+          : ''
+      }`
+    : '';
+
   const userPrompt = [
     `【随机灵感编号】#${diversitySeed}`,
     `【分类】${book.genreLabel} · ${book.subGenre}｜【风味】${book.mood}`,
     `【品类气质】${genreOpt.styleGuide}`,
+    book.customProtagonist ? `【读者指定主角】${book.customProtagonist}（必须采用）` : '',
+    book.customGoldenFinger ? `【读者指定金手指】${book.customGoldenFinger}（必须采用）` : '',
+    originalBlock,
+    variationLine,
     book.inspirationRef ? formatInspirationPromptBlock(book.inspirationRef) : '',
     book.seedHint ? `【读者脑洞彩蛋】${book.seedHint}` : '【读者脑洞】无，请自由发挥新鲜开局',
   ]
@@ -460,6 +583,7 @@ export async function planQuickPlayOpening(options: {
 
   const res = await runAiStreamOnce({
     profileId: options.profileId,
+    profileSnapshotId: options.profileSnapshotId,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userPrompt },
@@ -476,7 +600,9 @@ export async function planQuickPlayOpening(options: {
   const raw = res.content;
   const bookTitleRaw = extractTaggedBlock(raw, ['书名']);
   const synopsis = extractTaggedBlock(raw, ['简介', '一句话简介']);
-  const worldSetting = extractTaggedBlock(raw, ['主角与背景', '背景与主角', '核心设定', '背景']);
+  const protagonistRaw = extractTaggedBlock(raw, ['主角']);
+  const goldenFinger = extractTaggedBlock(raw, ['金手指', '核心依仗']);
+  const worldSetting = extractTaggedBlock(raw, ['背景', '主角与背景', '背景与主角', '核心设定']);
   const chapter1Plan = extractTaggedBlock(raw, ['第一章要点', '第1章要点', '开篇要点', '第一章']);
   const hiddenArc = extractTaggedBlock(raw, ['后续方向', '后续走向', '主线方向']);
 
@@ -486,6 +612,9 @@ export async function planQuickPlayOpening(options: {
     worldSetting: worldSetting || undefined,
     chapter1Plan: chapter1Plan || undefined,
     hiddenArc: hiddenArc || undefined,
+    protagonist: protagonistRaw ? parseProtagonistBlock(protagonistRaw) : undefined,
+    goldenFinger: goldenFinger || undefined,
+    openingPlan: chapter1Plan || undefined,
   };
 }
 
@@ -498,6 +627,7 @@ export async function planQuickPlayNextChapter(options: {
   book: QuickPlayBook;
   nextChapterNo: number;
   profileId?: string | null;
+  profileSnapshotId?: string;
   signal?: AbortSignal;
 }): Promise<NextChapterPlanResult | null> {
   const { book, nextChapterNo } = options;
@@ -520,10 +650,15 @@ export async function planQuickPlayNextChapter(options: {
     '【后续方向】一句话更新当前长线悬念或冲突方向',
   ].join('\n');
 
+  const protagonistLine = book.protagonist.name
+    ? `（主角：${book.protagonist.name}，${book.protagonist.trait}）`
+    : '';
+
   const userParts = [
     `【书名】《${book.title}》｜【分类】${book.genreLabel} · ${book.subGenre}｜【风味】${book.mood}`,
     `【品类气质】${genreOpt.styleGuide}`,
-    book.worldSetting ? `【主角与背景】${book.worldSetting}` : '',
+    book.worldSetting ? `【主角与背景】${book.worldSetting}${protagonistLine}` : '',
+    book.goldenFinger ? `【金手指】${book.goldenFinger}` : '',
     book.hiddenArc ? `【当前主线方向】${book.hiddenArc}` : '',
     `【前文脉络】\n${historySummary}`,
     `【上一章结尾】\n${lastChapter.content.slice(-900)}`,
@@ -532,6 +667,7 @@ export async function planQuickPlayNextChapter(options: {
 
   const res = await runAiStreamOnce({
     profileId: options.profileId,
+    profileSnapshotId: options.profileSnapshotId,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userParts.join('\n\n') },
@@ -562,6 +698,7 @@ interface RepairCutOffParams {
   targetWords: number;
   isSeriousLit: boolean;
   profileId?: string | null;
+  profileSnapshotId?: string;
   signal?: AbortSignal;
   onUpdate: (patchedText: string) => void;
   onStageChange?: (hint: string) => void;
@@ -602,6 +739,7 @@ async function repairCutOffIfNeeded(params: RepairCutOffParams): Promise<string>
     let repairBuf = '';
     const repairRes = await runAiStreamOnce({
       profileId: params.profileId,
+      profileSnapshotId: params.profileSnapshotId,
       messages: [
         { role: 'system', content: sysPrompt },
         {
@@ -738,6 +876,7 @@ export interface StreamFirstChapterOptions {
   book: QuickPlayBook;
   chapterPlan?: string;
   profileId?: string | null;
+  profileSnapshotId?: string;
   signal?: AbortSignal;
   onChunk?: (parsed: ParsedFirstChapter, reasoningDelta: string) => void;
   onStageChange?: (hint: string) => void;
@@ -777,11 +916,17 @@ export async function streamQuickPlayFirstChapter(
     `5. 本章正文约 ${lengthOpt.targetWords} 字，每个自然段独立成行；写到目标字数附近稳稳收尾，不要输出任何说明或“未完待续”。`,
   ].join('\n');
 
+  const protagonistLine = book.protagonist.name
+    ? `（主角：${book.protagonist.name}，${book.protagonist.trait}）`
+    : '';
+
   const userParts = [
     hasPrePlan ? `【书名】《${book.title}》` : `【随机灵感编号】#${diversitySeed}`,
     `【小说分类】${book.genreLabel} · ${book.subGenre}｜【阅读风味】${book.mood}`,
     book.synopsis ? `【简介】${book.synopsis}` : '',
-    book.worldSetting ? `【主角与背景】${book.worldSetting}` : '',
+    book.worldSetting ? `【主角与背景】${book.worldSetting}${protagonistLine}` : '',
+    book.goldenFinger ? `【金手指】${book.goldenFinger}` : '',
+    book.variationHint ? `【变体要求】${book.variationHint}` : '',
     book.hiddenArc ? `【后续主线参考（本章不必写完）】${book.hiddenArc}` : '',
     hasPrePlan ? `【本章已定剧情要点】\n${options.chapterPlan!.trim()}` : '',
     !hasPrePlan && book.inspirationRef
@@ -795,6 +940,7 @@ export async function streamQuickPlayFirstChapter(
 
   const res = await runAiStreamOnce({
     profileId: options.profileId,
+    profileSnapshotId: options.profileSnapshotId,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userParts.join('\n\n') },
@@ -818,6 +964,7 @@ export async function streamQuickPlayFirstChapter(
       targetWords: lengthOpt.targetWords,
       isSeriousLit,
       profileId: options.profileId,
+      profileSnapshotId: options.profileSnapshotId,
       signal: options.signal,
       onStageChange: options.onStageChange,
       onUpdate: (patched) => {
@@ -857,6 +1004,7 @@ export interface StreamQuickPlayChapterOptions {
   userDirection?: string;
   previousChapters?: QuickPlayChapter[];
   profileId?: string | null;
+  profileSnapshotId?: string;
   signal?: AbortSignal;
   onChunk?: (parsedTitle: string, bodyContent: string, reasoningDelta: string) => void;
   onStageChange?: (hint: string) => void;
@@ -956,6 +1104,7 @@ export async function streamQuickPlayChapter(
 
   const res = await runAiStreamOnce({
     profileId: options.profileId,
+    profileSnapshotId: options.profileSnapshotId,
     messages: [
       { role: 'system', content: systemPrompt },
       { role: 'user', content: userParts.join('\n\n') },
@@ -979,6 +1128,7 @@ export async function streamQuickPlayChapter(
       targetWords: lengthOpt.targetWords,
       isSeriousLit,
       profileId: options.profileId,
+      profileSnapshotId: options.profileSnapshotId,
       signal: options.signal,
       onStageChange: options.onStageChange,
       onUpdate: (patched) => {
@@ -1044,11 +1194,14 @@ export function applyQuickPlayBookToProject(
 
   const lore = [];
   if (book.protagonist.name) {
+    const baseDesc = `${book.protagonist.role}。${book.protagonist.trait}${book.protagonist.voice ? `\n说话腔调：${book.protagonist.voice}` : ''}`;
     lore.push({
       id: makeId('lore'),
       category: 'character' as const,
       name: book.protagonist.name,
-      description: `${book.protagonist.role}。${book.protagonist.trait}${book.protagonist.voice ? `\n说话腔调：${book.protagonist.voice}` : ''}`,
+      description: book.goldenFinger
+        ? `${baseDesc}\n金手指：${book.goldenFinger}`
+        : baseDesc,
       tags: ['主角', book.genreLabel],
       pinned: true,
       updatedAt: now,
@@ -1107,4 +1260,176 @@ export function applyQuickPlayBookToProject(
     activeChapterId: chapters[chapters.length - 1]?.id ?? chapters[0]?.id,
     updatedAt: now,
   };
+}
+
+export const QUICK_PLAY_VARIATION_LABELS: Record<QuickPlayVariationKind, string> = {
+  protagonist: '换主角',
+  golden_finger: '换金手指',
+  world: '换世界',
+  reopen: '重新生成开篇',
+  branch: '平行剧情分支',
+};
+
+export function createQuickPlayVariantBook(
+  source: QuickPlayBook,
+  kind: QuickPlayVariationKind,
+  atChapterIndex: number
+): QuickPlayBook {
+  const now = new Date().toISOString();
+  const label = QUICK_PLAY_VARIATION_LABELS[kind];
+  const base: QuickPlayBook = {
+    id: makeId('qp'),
+    title: source.title,
+    genreId: source.genreId,
+    genreLabel: source.genreLabel,
+    subGenre: source.subGenre,
+    mood: source.mood,
+    lengthId: source.lengthId,
+    tagline: source.tagline,
+    synopsis: source.synopsis,
+    protagonist: { ...source.protagonist },
+    supportingCast: source.supportingCast.map((c) => ({ ...c })),
+    worldSetting: source.worldSetting,
+    hiddenArc: source.hiddenArc,
+    narrativeVoice: source.narrativeVoice,
+    seedHint: source.seedHint,
+    inspirationRef: source.inspirationRef,
+    goldenFinger: source.goldenFinger,
+    openingPlan: source.openingPlan,
+    customProtagonist: source.customProtagonist,
+    customGoldenFinger: source.customGoldenFinger,
+    chapters: [],
+    promotedProjectId: undefined,
+    nextChapterPlan: undefined,
+    nextChapterPlanForNo: undefined,
+    variantOf: source.id,
+    variationLabel: label,
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  if (kind === 'branch') {
+    const branchFromChapterNo = atChapterIndex + 1;
+    return {
+      ...base,
+      chapters: source.chapters.slice(0, atChapterIndex + 1),
+      branchFromChapterNo,
+      title: source.title,
+      synopsis: source.synopsis,
+      protagonist: { ...source.protagonist },
+      goldenFinger: source.goldenFinger,
+      worldSetting: source.worldSetting,
+      hiddenArc: source.hiddenArc,
+      openingPlan: source.openingPlan,
+      supportingCast: source.supportingCast.map((c) => ({ ...c })),
+      variationHint: `这是《${source.title}》的平行剧情分支：从第 ${branchFromChapterNo} 章之后走与原作截然不同的走向（改变关键事件或人物立场），人物性格与世界设定保持一致`,
+    };
+  }
+
+  if (kind === 'reopen') {
+    return {
+      ...base,
+      chapters: [],
+      title: source.title,
+      synopsis: source.synopsis,
+      protagonist: { ...source.protagonist },
+      goldenFinger: source.goldenFinger,
+      worldSetting: source.worldSetting,
+      hiddenArc: source.hiddenArc,
+      openingPlan: source.openingPlan,
+      supportingCast: source.supportingCast.map((c) => ({ ...c })),
+      variationHint:
+        '保持书名、主角、金手指、世界观、简介不变，只重新构思一个完全不同的第一章开局',
+    };
+  }
+
+  const variationHint =
+    kind === 'protagonist'
+      ? `必须更换主角：与原作《${source.title}》的主角相比，身份、性别、性格至少两项不同；世界与品类保持一致`
+      : kind === 'golden_finger'
+        ? `保留原作《${source.title}》的主角与世界观，但把金手指换成完全不同类型的一种`
+        : `保留原作《${source.title}》的主角与金手指类型，把世界背景换成另一种截然不同的世界观`;
+
+  return {
+    ...base,
+    title: `${source.title}·${label}`,
+    tagline: '',
+    synopsis: '',
+    protagonist: { name: '', role: '', trait: '', voice: '' },
+    supportingCast: [],
+    worldSetting: '',
+    hiddenArc: '',
+    openingPlan: undefined,
+    goldenFinger: undefined,
+    chapters: [],
+    variationHint,
+    variantSource: {
+      title: source.title,
+      synopsis: source.synopsis,
+      protagonist: {
+        name: source.protagonist.name,
+        role: source.protagonist.role,
+        trait: source.protagonist.trait,
+      },
+      goldenFinger: source.goldenFinger,
+      worldSetting: source.worldSetting,
+    },
+    customProtagonist: kind === 'world' ? base.customProtagonist : undefined,
+    customGoldenFinger: kind === 'world' ? base.customGoldenFinger : undefined,
+  };
+}
+
+/**
+ * 查找某本书所在家族：沿 variantOf 链向上找根书，返回根书 + 所有以它为根的作品（含多级嵌套变体）。
+ * 按 createdAt 升序排列，根书始终排在最前；根书不在 books 中时返回空数组。
+ */
+export function getQuickPlayFamily(
+  books: QuickPlayBook[],
+  bookId: string
+): QuickPlayBook[] {
+  const byId = new Map<string, QuickPlayBook>();
+  for (const book of books) byId.set(book.id, book);
+  if (!byId.has(bookId)) return [];
+
+  // 沿 variantOf 链向上找根书（最多 10 层防环，链断裂时把 bookId 自己当根）
+  let rootId = bookId;
+  let cursor: QuickPlayBook | undefined = byId.get(bookId);
+  const visited = new Set<string>([bookId]);
+  let broken = false;
+  for (let depth = 0; depth < 10; depth += 1) {
+    const parentId = cursor?.variantOf;
+    if (!parentId) break;
+    if (visited.has(parentId)) break;
+    const parent = byId.get(parentId);
+    if (!parent) {
+      broken = true;
+      break;
+    }
+    visited.add(parentId);
+    rootId = parentId;
+    cursor = parent;
+  }
+  if (broken) rootId = bookId;
+
+  const root = byId.get(rootId);
+  if (!root) return [];
+
+  const isFromRoot = (book: QuickPlayBook): boolean => {
+    if (book.id === rootId) return true;
+    let cur: QuickPlayBook | undefined = book;
+    const seen = new Set<string>([book.id]);
+    while (cur?.variantOf) {
+      const parentId = cur.variantOf;
+      if (parentId === rootId) return true;
+      if (seen.has(parentId)) return false;
+      seen.add(parentId);
+      cur = byId.get(parentId);
+    }
+    return false;
+  };
+
+  const rest = books
+    .filter((b) => b.id !== rootId && isFromRoot(b))
+    .sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+  return [root, ...rest];
 }

@@ -31,7 +31,9 @@ export type BackgroundJobKind =
   | 'story_arcs'
   | 'relations'
   | 'state_timeline'
-  | 'outline_plan';
+  | 'outline_plan'
+  | 'research'
+  | 'quick_play';
 
 export interface BackgroundJobState {
   key: string;
@@ -41,9 +43,28 @@ export interface BackgroundJobState {
   running: boolean;
   stage: string;
   streamPreview?: string;
+  label?: string;
+  progress?: { done: number; total: number };
+  endedAt?: number;
   error: string | null;
   banner: string | null;
   startedAt: number;
+  attention?: boolean;
+}
+
+export const KIND_LABELS: Record<BackgroundJobKind, string> = {
+  full_analyze: '全书分析',
+  story_arcs: '剧情线',
+  relations: '人物关系',
+  state_timeline: '状态时间线',
+  outline_plan: '大纲规划',
+  research: '拆书分析',
+  quick_play: '耍一本生成',
+};
+
+export interface TaskMeta {
+  view?: () => void;
+  resume?: () => void;
 }
 
 export type ProjectPatchApplier = (
@@ -56,6 +77,7 @@ type Listener = () => void;
 
 const jobsMap = new Map<string, BackgroundJobState>();
 const controllersMap = new Map<string, AbortController>();
+const metaMap = new Map<string, TaskMeta>();
 const listeners = new Set<Listener>();
 let snapshotCache: BackgroundJobState[] = [];
 
@@ -88,6 +110,11 @@ function upsertJob(
     startedAt: Date.now(),
   };
   const next: BackgroundJobState = { ...prev, ...patch, projectTitle };
+  if (patch.error) {
+    next.attention = true;
+  } else if (patch.banner || patch.running === true) {
+    next.attention = false;
+  }
   jobsMap.set(key, next);
   if (patch.error) {
     void window.inkforge?.writeDiagnosticLog('error', 'job', `${kind} error`, {
@@ -131,6 +158,7 @@ export function cancelBackgroundJob(projectId: string, kind: BackgroundJobKind):
     ctrl.abort();
     controllersMap.delete(key);
   }
+  metaMap.delete(key);
   const existing = jobsMap.get(key);
   if (existing && existing.running) {
     jobsMap.set(key, { ...existing, running: false, stage: '', streamPreview: '' });
@@ -145,6 +173,146 @@ export function clearJobMessage(projectId: string, kind: BackgroundJobKind): voi
     jobsMap.set(key, { ...existing, error: null, banner: null });
     emit();
   }
+}
+
+/**
+ * 通用任务注册表 API：供任意后台任务（包括非项目级任务，projectId 用空字符串）接入。
+ */
+export function beginTask(input: {
+  key: string;
+  kind: BackgroundJobKind;
+  projectId?: string;
+  projectTitle: string;
+  label?: string;
+  controller: AbortController;
+  onView?: () => void;
+  onResume?: () => void;
+}): void {
+  const { key, kind, projectTitle, label, controller, onView, onResume } = input;
+  if (jobsMap.get(key)?.running) throw Error(`任务 ${key} 正在运行中`);
+  const projectId = input.projectId ?? '';
+  controllersMap.set(key, controller);
+  if (onView || onResume) {
+    metaMap.set(key, { view: onView, resume: onResume });
+  } else {
+    metaMap.delete(key);
+  }
+  const next: BackgroundJobState = {
+    key,
+    projectId,
+    projectTitle,
+    kind,
+    running: true,
+    stage: '',
+    streamPreview: '',
+    error: null,
+    banner: null,
+    startedAt: Date.now(),
+  };
+  if (label !== undefined) next.label = label;
+  jobsMap.set(key, next);
+  void window.inkforge?.writeDiagnosticLog('info', 'job', `${kind} started`, {
+    projectId,
+  });
+  emit();
+}
+
+export function updateTask(
+  key: string,
+  patch: Partial<Pick<BackgroundJobState, 'stage' | 'streamPreview' | 'progress' | 'label'>>
+): void {
+  const existing = jobsMap.get(key);
+  if (!existing) return;
+  jobsMap.set(key, { ...existing, ...patch });
+  emit();
+}
+
+export function endTask(
+  key: string,
+  result: { error?: string | null; banner?: string | null } = {}
+): void {
+  const existing = jobsMap.get(key);
+  controllersMap.delete(key);
+  // 出错时保留 meta（含 onResume），供任务中心提供「继续任务」；正常结束才清理
+  if (!result.error) metaMap.delete(key);
+  if (!existing) return;
+  const next: BackgroundJobState = {
+    ...existing,
+    running: false,
+    stage: '',
+    streamPreview: '',
+    endedAt: Date.now(),
+    error: result.error ?? null,
+    banner: result.banner ?? null,
+    attention: Boolean(result.error),
+  };
+  jobsMap.set(key, next);
+  if (next.error) {
+    void window.inkforge?.writeDiagnosticLog('error', 'job', `${existing.kind} error`, {
+      projectId: existing.projectId,
+      error: next.error,
+    });
+  } else if (next.banner) {
+    void window.inkforge?.writeDiagnosticLog('info', 'job', `${existing.kind} completed`, {
+      projectId: existing.projectId,
+      banner: next.banner,
+    });
+  }
+  emit();
+}
+
+export function cancelTask(key: string): void {
+  const ctrl = controllersMap.get(key);
+  if (ctrl) {
+    ctrl.abort();
+    controllersMap.delete(key);
+  }
+  metaMap.delete(key);
+  const existing = jobsMap.get(key);
+  if (existing && existing.running) {
+    jobsMap.set(key, { ...existing, running: false, stage: '', streamPreview: '' });
+    emit();
+  }
+}
+
+export function isTaskRunning(key: string): boolean {
+  return jobsMap.get(key)?.running === true;
+}
+
+export function getRunningTaskCount(): number {
+  let count = 0;
+  for (const job of jobsMap.values()) {
+    if (job.running) count += 1;
+  }
+  return count;
+}
+
+export function releaseTask(key: string): void {
+  controllersMap.delete(key);
+  metaMap.delete(key);
+  if (jobsMap.delete(key)) emit();
+}
+
+export function getTaskMeta(key: string): TaskMeta | undefined {
+  return metaMap.get(key);
+}
+
+export function acknowledgeTask(key: string): void {
+  const existing = jobsMap.get(key);
+  if (!existing) return;
+  const next: BackgroundJobState = { ...existing, attention: false };
+  if (existing.projectId) {
+    next.error = null;
+    next.banner = null;
+  }
+  jobsMap.set(key, next);
+  emit();
+}
+
+export function dismissTask(key: string): void {
+  const existing = jobsMap.get(key);
+  if (!existing || existing.running) return;
+  releaseTask(key);
 }
 
 function isFatalApiError(message: string): boolean {
@@ -180,7 +348,9 @@ export async function startStoryArcsJob(params: {
     startedAt: Date.now(),
   });
 
+  let snapshotId: string | undefined;
   try {
+    snapshotId = (await window.inkforge?.createProfileSnapshot(profileId))?.snapshotId;
     const latestNum = Math.max(1, detectProjectLatestChapterNumber(project));
     // Split into clean 25-chapter windows when > 28 chapters so the model never truncates at Ch 30!
     const ranges: Array<{ start: number; end: number }> = [];
@@ -210,6 +380,7 @@ export async function startStoryArcsJob(params: {
       try {
         const res = await runAiStreamOnce({
           profileId,
+          profileSnapshotId: snapshotId,
           messages: buildStoryArcsExtractMessages(project, {
             startChapter: r.start,
             endChapter: r.end,
@@ -241,6 +412,7 @@ export async function startStoryArcsJob(params: {
         try {
           const retryRes = await runAiStreamOnce({
             profileId,
+            profileSnapshotId: snapshotId,
             messages: buildStoryArcsExtractMessages(project, {
               startChapter: r.start,
               endChapter: r.end,
@@ -292,6 +464,7 @@ export async function startStoryArcsJob(params: {
       });
     }
   } finally {
+    if (snapshotId) await window.inkforge?.releaseProfileSnapshot(snapshotId).catch(() => undefined);
     controllersMap.delete(key);
     upsertJob(project.id, project.title, 'story_arcs', { running: false, stage: '' });
   }
@@ -322,12 +495,15 @@ export async function startCharacterRelationsJob(params: {
     startedAt: Date.now(),
   });
 
+  let snapshotId: string | undefined;
   try {
+    snapshotId = (await window.inkforge?.createProfileSnapshot(profileId))?.snapshotId;
     let raw = '';
     let lastErr: string | null = null;
     try {
       const res = await runAiStreamOnce({
         profileId,
+        profileSnapshotId: snapshotId,
         messages: buildCharacterRelationsMessages(project, {
           expandMissing,
           safeMode: false,
@@ -357,6 +533,7 @@ export async function startCharacterRelationsJob(params: {
       try {
         const retryRes = await runAiStreamOnce({
           profileId,
+          profileSnapshotId: snapshotId,
           messages: buildCharacterRelationsMessages(project, {
             expandMissing,
             safeMode: true,
@@ -401,6 +578,7 @@ export async function startCharacterRelationsJob(params: {
       });
     }
   } finally {
+    if (snapshotId) await window.inkforge?.releaseProfileSnapshot(snapshotId).catch(() => undefined);
     controllersMap.delete(key);
     upsertJob(project.id, project.title, 'relations', { running: false, stage: '' });
   }
@@ -428,12 +606,15 @@ export async function startStateTimelineJob(params: {
     startedAt: Date.now(),
   });
 
+  let snapshotId: string | undefined;
   try {
+    snapshotId = (await window.inkforge?.createProfileSnapshot(profileId))?.snapshotId;
     let raw = '';
     let lastErr: string | null = null;
     try {
       const res = await runAiStreamOnce({
         profileId,
+        profileSnapshotId: snapshotId,
         messages: buildStateTimelineMessages(project, false),
         temperature: 0.3,
         maxTokens: 6144,
@@ -460,6 +641,7 @@ export async function startStateTimelineJob(params: {
       try {
         const retryRes = await runAiStreamOnce({
           profileId,
+          profileSnapshotId: snapshotId,
           messages: buildStateTimelineMessages(project, true),
           temperature: 0.3,
           maxTokens: 6144,
@@ -501,6 +683,7 @@ export async function startStateTimelineJob(params: {
       });
     }
   } finally {
+    if (snapshotId) await window.inkforge?.releaseProfileSnapshot(snapshotId).catch(() => undefined);
     controllersMap.delete(key);
     upsertJob(project.id, project.title, 'state_timeline', { running: false, stage: '' });
   }
@@ -554,7 +737,9 @@ export async function startFullAnalyzeJob(params: {
     startedAt: Date.now(),
   });
 
+  let snapshotId: string | undefined;
   try {
+    snapshotId = (await window.inkforge?.createProfileSnapshot(profileId))?.snapshotId;
     const latestChapterNum = detectProjectLatestChapterNumber(project);
     const detectedNum = Math.max(detectMaxChapterNumberInText(combinedText), latestChapterNum);
     const chunks = splitBookIntoChunks(combinedText, 13500);
@@ -571,6 +756,7 @@ export async function startFullAnalyzeJob(params: {
       const runOneChunk = () =>
         runAiStreamOnce({
           profileId,
+          profileSnapshotId: snapshotId,
           messages: buildChunkReadMessages(combinedTitle, chunk),
           temperature: 0.25,
           maxTokens: 3200,
@@ -639,6 +825,7 @@ export async function startFullAnalyzeJob(params: {
     try {
       const synthRes = await runAiStreamOnce({
         profileId,
+        profileSnapshotId: snapshotId,
         messages: buildBookSynthesisMessages(combinedTitle, digests, combinedText, detectedNum, true),
         temperature: 0.35,
         maxTokens: 6144,
@@ -657,6 +844,7 @@ export async function startFullAnalyzeJob(params: {
       try {
         const retryRes = await runAiStreamOnce({
           profileId,
+          profileSnapshotId: snapshotId,
           messages: buildBookSynthesisMessages(combinedTitle, digests, '', detectedNum, false),
           temperature: 0.35,
           maxTokens: 6144,
@@ -724,6 +912,7 @@ export async function startFullAnalyzeJob(params: {
       });
     }
   } finally {
+    if (snapshotId) await window.inkforge?.releaseProfileSnapshot(snapshotId).catch(() => undefined);
     controllersMap.delete(key);
     upsertJob(project.id, project.title, 'full_analyze', { running: false, stage: '' });
   }
@@ -769,10 +958,13 @@ export async function startOutlinePlanJob(params: {
     startedAt: Date.now(),
   });
 
+  let snapshotId: string | undefined;
   try {
+    snapshotId = (await window.inkforge?.createProfileSnapshot(profileId))?.snapshotId;
     let lastPreviewEmit = 0;
     const res = await runAiStreamOnce({
       profileId,
+      profileSnapshotId: snapshotId,
       messages: buildOutlinePlanMessages(project, startNum, beatCount, authorDirection, mode),
       temperature: 0.65,
       maxTokens: 4096,
@@ -815,6 +1007,7 @@ export async function startOutlinePlanJob(params: {
       });
     }
   } finally {
+    if (snapshotId) await window.inkforge?.releaseProfileSnapshot(snapshotId).catch(() => undefined);
     controllersMap.delete(key);
     upsertJob(project.id, project.title, 'outline_plan', {
       running: false,

@@ -23,6 +23,7 @@ export interface PromptBuildContext {
   continueMode?: ContinueProgressionMode;
   targetOutlineBeat?: OutlineBeat | null;
   nextOutlineBeat?: OutlineBeat | null;
+  branchOfChapter?: boolean;
 }
 
 const LORE_CATEGORY_CN: Record<LoreEntry['category'], string> = {
@@ -39,7 +40,7 @@ function takeTail(text: string, maxChars: number): string {
   return `…（前略）\n${trimmed.slice(trimmed.length - maxChars)}`;
 }
 
-function getOrderedChapters(project: ProjectData): Chapter[] {
+export function getOrderedChapters(project: ProjectData): Chapter[] {
   const volOrderMap = new Map(project.volumes.map((v) => [v.id, v.order]));
   return [...project.chapters].sort((a, b) => {
     const va = volOrderMap.get(a.volumeId) ?? 0;
@@ -264,9 +265,13 @@ export function buildWritingMessages(ctx: PromptBuildContext): {
   // - If current chapter has content, ALWAYS use the tail of current chapter (or before cursor in append mode).
   // - If current chapter is empty (e.g. newly created Ch 42), pull tail of previous chapter (Ch 41) so continuity is seamless!
   const currentHasProse = ctx.chapter.content.trim().length >= 20;
+  const isBranch = ctx.branchOfChapter === true;
   let precedingSource = '';
 
-  if (ctx.continueMode === 'next_chapter') {
+  if (isBranch) {
+    // 分支重写当前章：只以前一章正文为前文锚点，绝不把当前章旧正文喂给模型
+    precedingSource = prevChapter?.content ?? '';
+  } else if (ctx.continueMode === 'next_chapter') {
     // When advancing to the next chapter, always anchor on the TRUE END of the current chapter (ignore mid-text cursor)
     precedingSource = currentHasProse
       ? ctx.chapter.content
@@ -292,13 +297,16 @@ export function buildWritingMessages(ctx: PromptBuildContext): {
     latestInChapter
   );
 
-  const targetChapterNum =
-    ctx.targetOutlineBeat?.chapterNum ??
-    (ctx.continueMode === 'next_chapter'
-      ? latestOverall + 1
-      : latestInChapter > 0
-        ? latestInChapter
-        : Math.max(1, latestOverall));
+  const targetChapterNum = isBranch
+    ? latestInChapter > 0
+      ? latestInChapter
+      : currentIdx + 1
+    : ctx.targetOutlineBeat?.chapterNum ??
+      (ctx.continueMode === 'next_chapter'
+        ? latestOverall + 1
+        : latestInChapter > 0
+          ? latestInChapter
+          : Math.max(1, latestOverall));
 
   // Build dynamic outline + progression + length pacing directive so the LLM NEVER repeats or rushes!
   const progressionLines: string[] = [];
@@ -312,7 +320,11 @@ export function buildWritingMessages(ctx: PromptBuildContext): {
       `【下章剧情红线（严禁越界提前写）】下一章（第 ${ctx.nextOutlineBeat.chapterNum} 章 ${ctx.nextOutlineBeat.title}）的大纲规划为：${ctx.nextOutlineBeat.goal}。本次续写或加长必须严格限定在当前章内部细化场景、对话、神态与心理暗流，严禁提前触发或透支下一章剧情！`
     );
   }
-  if (ctx.continueMode === 'next_chapter') {
+  if (isBranch) {
+    progressionLines.push(
+      `【分支重写约束】这是对【第 ${targetChapterNum} 章】的另一种写法：保持前文因果、大纲目标与人物设定不变，但必须改变开篇切入点、场景调度或冲突呈现方式，严禁复述或改写原章句子，直接输出完整的第 ${targetChapterNum} 章正文。`
+    );
+  } else if (ctx.continueMode === 'next_chapter') {
     progressionLines.push(
       `【强制章节推进约束】上方【前文内容】为止均属于已写完的第 ${latestOverall} 章及之前内容，严禁复述、重写或停留在第 ${latestOverall} 章！请直接开启全新的【第 ${targetChapterNum} 章】，推动新场景与新剧情。`
     );
@@ -324,6 +336,17 @@ export function buildWritingMessages(ctx: PromptBuildContext): {
   if (ctx.preset.action === 'continue' || ctx.preset.action === 'expand') {
     progressionLines.push(
       `【篇幅与细写硬性要求】本次目标篇幅约 ${ctx.targetWords} 字，请严格写够字数！严禁快进概括、严禁一笔带过或提前仓促收尾；请通过细腻的环境氛围、人物神态动作、心理暗流与多回合高张力对话把每一个场景写透写足。`
+    );
+  }
+
+  // 注入当前章节生效的创作指导规则（来自拆书技法提炼）
+  const activeRules = (ctx.project.guidanceRules ?? []).filter(
+    (r) => r.enabled && (r.scope !== 'chapter' || r.scopeChapterId === ctx.chapter.id)
+  );
+  if (activeRules.length) {
+    progressionLines.push(
+      '【创作指导规则（借鉴拆解，写作时遵守）】\n' +
+        activeRules.map((r) => `- ${r.title}：${r.content}`).join('\n')
     );
   }
 
@@ -372,16 +395,18 @@ export function buildWritingMessages(ctx: PromptBuildContext): {
     ctx.instruction.trim() ||
     (ctx.targetOutlineBeat
       ? `请严格按照上方「第 ${ctx.targetOutlineBeat.chapterNum} 章」大纲目标撰写完整正文。`
-      : ctx.continueMode === 'next_chapter'
-        ? `请直接撰写全新的第 ${targetChapterNum} 章，承接前文结尾推进新剧情。`
-        : ctx.preset.action === 'rewrite'
-          ? '请自然润色并保持上下文衔接。'
-          : '请紧接前文最后一句自然推进全新剧情，不要重复前文。');
+      : isBranch
+        ? '请给出本章的另一种写法。'
+        : ctx.continueMode === 'next_chapter'
+          ? `请直接撰写全新的第 ${targetChapterNum} 章，承接前文结尾推进新剧情。`
+          : ctx.preset.action === 'rewrite'
+            ? '请自然润色并保持上下文衔接。'
+            : '请紧接前文最后一句自然推进全新剧情，不要重复前文。');
 
   const vars: Record<string, string> = {
     '{{project_title}}': ctx.project.title,
     '{{chapter_title}}':
-      ctx.continueMode === 'next_chapter'
+      ctx.continueMode === 'next_chapter' && !isBranch
         ? ctx.targetOutlineBeat?.title || `第 ${targetChapterNum} 章`
         : ctx.chapter.title || '未命名章节',
     '{{chapter_notes}}': chapterNotesCombined,

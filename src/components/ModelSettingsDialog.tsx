@@ -17,12 +17,17 @@ import {
 import {
   getProviderPreset,
   PROVIDER_PRESETS,
+  TASK_ROLE_LABELS,
   type AiSettings,
   type ConnectionTestResult,
   type ModelProfile,
   type ProviderPresetId,
+  type TaskRole,
 } from '../types/ai';
+import { describeTaskProfile } from '../utils/taskProfiles';
 import { ModalDialog } from './ModalDialog';
+
+const TASK_ROLES = Object.keys(TASK_ROLE_LABELS) as TaskRole[];
 
 interface ModelSettingsDialogProps {
   open: boolean;
@@ -119,15 +124,28 @@ export function ModelSettingsDialog({
   const handleDeleteSelected = () => {
     if (!selectedProfile || draft.profiles.length <= 1) return;
     const remaining = draft.profiles.filter((p) => p.id !== selectedProfile.id);
-    setDraft((prev) => ({
-      profiles: remaining,
-      activeProfileId:
-        prev.activeProfileId === selectedProfile.id
-          ? remaining[0]?.id ?? null
-          : prev.activeProfileId,
-      analysisProfileId:
-        prev.analysisProfileId === selectedProfile.id ? null : prev.analysisProfileId,
-    }));
+    setDraft((prev) => {
+      let taskProfiles = prev.taskProfiles;
+      if (taskProfiles) {
+        const next: Partial<Record<TaskRole, string | null>> = {};
+        for (const role of TASK_ROLES) {
+          if (!(role in taskProfiles)) continue;
+          const assigned = taskProfiles[role];
+          next[role] = assigned === selectedProfile.id ? null : assigned ?? null;
+        }
+        taskProfiles = next;
+      }
+      return {
+        profiles: remaining,
+        activeProfileId:
+          prev.activeProfileId === selectedProfile.id
+            ? remaining[0]?.id ?? null
+            : prev.activeProfileId,
+        analysisProfileId:
+          prev.analysisProfileId === selectedProfile.id ? null : prev.analysisProfileId,
+        ...(taskProfiles ? { taskProfiles } : {}),
+      };
+    });
     setSelectedId(remaining[0]?.id ?? null);
     setTestResult(null);
   };
@@ -194,6 +212,7 @@ export function ModelSettingsDialog({
   );
 
   const mainContent = (
+    <>
       <div className="model-settings-layout">
         <div className="model-settings-list-col">
           <div className="model-list-header">
@@ -548,6 +567,45 @@ export function ModelSettingsDialog({
           )}
         </div>
       </div>
+
+      <div className="model-task-assign">
+        <div className="model-task-assign-head">
+          <strong>按创作任务分配模型</strong>
+          <span>为不同任务指定模型；未分配的任务跟随默认模型。</span>
+        </div>
+        <div className="model-task-assign-list">
+          {TASK_ROLES.map((role) => {
+            const rawAssigned = draft.taskProfiles?.[role] ?? '';
+            const assigned = draft.profiles.some((p) => p.id === rawAssigned) ? rawAssigned : '';
+            return (
+              <label key={role} className="model-task-assign-row">
+                <span>{TASK_ROLE_LABELS[role]}</span>
+                <select
+                  className="text-input-sm"
+                  value={assigned}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      taskProfiles: {
+                        ...prev.taskProfiles,
+                        [role]: e.target.value || null,
+                      },
+                    }))
+                  }
+                >
+                  <option value="">跟随默认（当前：{describeTaskProfile(draft, role)}）</option>
+                  {draft.profiles.map((prof) => (
+                    <option key={prof.id} value={prof.id}>
+                      {prof.name}（{prof.model}）
+                    </option>
+                  ))}
+                </select>
+              </label>
+            );
+          })}
+        </div>
+      </div>
+    </>
   );
 
   if (embedded) {

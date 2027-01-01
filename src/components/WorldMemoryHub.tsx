@@ -17,6 +17,7 @@ import {
   subscribeBackgroundJobs,
   type ProjectPatchApplier,
 } from '../utils/backgroundJobs';
+import { resolveTaskProfileId } from '../utils/taskProfiles';
 import { AiCalibrationBox } from './AiCalibrationBox';
 import { CharacterRelationGraph } from './CharacterRelationGraph';
 import { ForeshadowPanel } from './ForeshadowPanel';
@@ -80,7 +81,11 @@ export function WorldMemoryHub({
   const relationCount = project.relations?.length ?? 0;
   const timelineCount = project.stateTimeline?.length ?? 0;
   const analysisProfileId =
-    aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined;
+    resolveTaskProfileId(
+      aiSettings,
+      'extract',
+      aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined
+    ) ?? undefined;
 
   const handleGenerateRelations = (expandMissing = false) => {
     void startCharacterRelationsJob({

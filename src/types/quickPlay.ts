@@ -21,7 +21,18 @@ export type QuickPlayMoodId =
 
 export type QuickPlayLengthId = 'short' | 'standard' | 'long';
 
-export type QuickPlayInspirationMode = 'market_sample' | 'pure_ai';
+export type QuickPlayInspirationMode =
+  | 'market_sample'
+  | 'pure_ai'
+  | 'favourites'
+  | 'custom';
+
+export type QuickPlayVariationKind =
+  | 'protagonist'
+  | 'golden_finger'
+  | 'world'
+  | 'reopen'
+  | 'branch';
 
 export interface QuickPlayInspirationRef {
   title: string;
@@ -84,6 +95,21 @@ export interface QuickPlayBook {
   narrativeVoice: string;
   seedHint?: string;
   inspirationRef?: QuickPlayInspirationRef;
+  goldenFinger?: string;
+  openingPlan?: string;
+  customProtagonist?: string;
+  customGoldenFinger?: string;
+  variationHint?: string;
+  variantOf?: string;
+  variationLabel?: string;
+  branchFromChapterNo?: number;
+  variantSource?: {
+    title: string;
+    synopsis: string;
+    protagonist: { name: string; role: string; trait: string };
+    goldenFinger?: string;
+    worldSetting: string;
+  };
   nextChapterPlan?: string;
   nextChapterPlanForNo?: number;
   chapters: QuickPlayChapter[];

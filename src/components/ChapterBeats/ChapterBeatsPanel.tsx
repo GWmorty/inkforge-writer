@@ -62,6 +62,7 @@ import {
 } from '../../utils/briefBuilder';
 import { runStructuredJsonPrompt } from '../../utils/jsonHelper';
 import { runAiStreamOnce } from '../../utils/streamRunner';
+import { resolveTaskProfileId } from '../../utils/taskProfiles';
 import { AutoResizeTextarea } from '../AutoResizeTextarea';
 import { ModalDialog } from '../ModalDialog';
 
@@ -311,7 +312,12 @@ export function ChapterBeatsPanel({
       beatCount: planBeatCount,
       authorDirection,
       mode,
-      profileId: aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined,
+      profileId:
+        resolveTaskProfileId(
+          aiSettings,
+          'planning',
+          aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined
+        ) ?? undefined,
       applyPatch: onApplyBackgroundPatch,
     });
   };
@@ -391,7 +397,7 @@ export function ChapterBeatsPanel({
 
       const { data } = await runStructuredJsonPrompt<{ beats?: string[]; endHook?: string }>({
         taskLabel: '单章细纲拍子展开',
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -498,7 +504,7 @@ export function ChapterBeatsPanel({
         const baseBeforeAct = stitched;
 
         const res = await runAiStreamOnce({
-          profileId: aiSettings.activeProfileId,
+          profileId: resolveTaskProfileId(aiSettings, 'writing', aiSettings.activeProfileId),
           messages,
           temperature,
           maxTokens: computeStageMaxTokens(params.actWords),
@@ -669,7 +675,7 @@ export function ChapterBeatsPanel({
         }>;
       }>({
         taskLabel: '写后状态与伏笔抽取',
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'extract', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -739,7 +745,7 @@ export function ChapterBeatsPanel({
         issues?: Array<Omit<ConflictIssue, 'id' | 'selected'>>;
       }>({
         taskLabel: '设定冲突审查',
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'extract', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -808,7 +814,7 @@ export function ChapterBeatsPanel({
       let lastReviseFlush = 0;
       let reviseReasonChars = 0;
       const res = await runAiStreamOnce({
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'polish', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -907,7 +913,7 @@ export function ChapterBeatsPanel({
         chapters?: BatchChapterCandidate[];
       }>({
         taskLabel: '批量续写章纲',
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -1613,7 +1619,7 @@ export function ChapterBeatsPanel({
 
           <div className="beats-top-bar">
             <span className="wizard-hint">
-              待写大纲：{pendingOutlineBeats.length} 章 · 已同步至「一键续写」大纲列表
+              待写大纲：{pendingOutlineBeats.length} 章 · 已同步至「AI 创作」大纲列表
             </span>
             <div className="beats-inline-controls">
               <button type="button" className="btn-ghost-sm" onClick={handleAddManualBeat}>
@@ -1672,10 +1678,10 @@ export function ChapterBeatsPanel({
                       type="button"
                       className="btn-ghost-sm"
                       onClick={() => onWriteFromBeat(beat)}
-                      title="跳转到「一键续写」锁定本章大纲，快速一键生成"
+                      title="跳转到「AI 创作」锁定本章大纲，快速一键生成"
                     >
                       <Sparkles size={11} />
-                      <span>一键续写</span>
+                      <span>AI 创作</span>
                     </button>
                     <button
                       type="button"
@@ -1684,7 +1690,7 @@ export function ChapterBeatsPanel({
                         onOpenBeatInBeats(beat);
                         setInnerTab('chapter');
                       }}
-                      title="打开/创建此章并进入「精细按纲 → 本章写作」，可拆细纲、选人物腔调与防吃书核对"
+                      title="打开/创建此章并进入「章节规划 → 本章写作」，可拆细纲、选人物腔调与防吃书核对"
                     >
                       <Play size={11} />
                       <span>精细拆写</span>

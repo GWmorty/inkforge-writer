@@ -35,10 +35,32 @@ export interface ModelProfile {
   updatedAt: string;
 }
 
+export type TaskRole =
+  | 'writing'
+  | 'planning'
+  | 'research_golden'
+  | 'research_deep'
+  | 'extract'
+  | 'polish'
+  | 'deslop'
+  | 'quick_play';
+
+export const TASK_ROLE_LABELS: Record<TaskRole, string> = {
+  writing: '日常正文写作',
+  planning: '剧情构思',
+  research_golden: '黄金三章拆解',
+  research_deep: '深度拆书与榜单分析',
+  extract: '人物与设定提取',
+  polish: '文风润色',
+  deslop: '去 AI 味',
+  quick_play: '耍一本',
+};
+
 export interface AiSettings {
   profiles: ModelProfile[];
   activeProfileId: string | null;
   analysisProfileId: string | null;
+  taskProfiles?: Partial<Record<TaskRole, string | null>>;
 }
 
 export interface ChatMessage {
@@ -49,10 +71,17 @@ export interface ChatMessage {
 export interface StreamRequestInput {
   requestId: string;
   profileId?: string;
+  profileSnapshotId?: string;
   messages: ChatMessage[];
   temperature?: number;
   topP?: number;
   maxTokens?: number;
+}
+
+export interface ProfileSnapshotResult {
+  snapshotId: string;
+  profileName: string;
+  model: string;
 }
 
 export interface StreamChunkEvent {

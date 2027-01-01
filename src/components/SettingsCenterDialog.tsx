@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import {
   Cpu,
   Eraser,
@@ -11,6 +12,10 @@ import {
 import type { AiSettings } from '../types/ai';
 import type { Chapter, ProjectData, StyleGuardConfig } from '../types/models';
 import type { PromptPreset } from '../types/prompts';
+import {
+  getRunningTaskCount,
+  subscribeBackgroundJobs,
+} from '../utils/backgroundJobs';
 import { LogViewerDialog } from './LogViewerDialog';
 import { ModalDialog } from './ModalDialog';
 import { ModelSettingsDialog } from './ModelSettingsDialog';
@@ -36,7 +41,7 @@ interface SettingsCenterDialogProps {
   aiSettings: AiSettings;
   onSaveAiSettings: (next: AiSettings) => Promise<void>;
   // Writing & Anti-AI
-  project: ProjectData;
+  project: ProjectData | null;
   activeChapter: Chapter | null;
   onSaveStyleGuard: (next: StyleGuardConfig) => void;
   // Prompts
@@ -134,6 +139,10 @@ export function SettingsCenterDialog({
   userDataPath,
   onShowToast,
 }: SettingsCenterDialogProps) {
+  const runningTaskCount = useSyncExternalStore(
+    subscribeBackgroundJobs,
+    getRunningTaskCount
+  );
   return (
     <ModalDialog
       open={open}
@@ -165,16 +174,23 @@ export function SettingsCenterDialog({
 
         <div className="settings-center-content">
           {activeTab === 'models' && (
-            <ModelSettingsDialog
-              open={open}
-              embedded
-              settings={aiSettings}
-              onClose={onClose}
-              onSaveSettings={onSaveAiSettings}
-            />
+            <>
+              {runningTaskCount > 0 && (
+                <div className="settings-running-hint">
+                  {runningTaskCount} 个 AI 任务正在运行：这里的修改只会影响之后新启动的任务，运行中的任务继续使用启动时的配置。
+                </div>
+              )}
+              <ModelSettingsDialog
+                open={open}
+                embedded
+                settings={aiSettings}
+                onClose={onClose}
+                onSaveSettings={onSaveAiSettings}
+              />
+            </>
           )}
 
-          {activeTab === 'writing' && (
+          {activeTab === 'writing' && project && (
             <StyleGuardDialog
               open={open}
               embedded

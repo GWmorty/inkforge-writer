@@ -138,6 +138,22 @@ export interface StyleGuardConfig {
   whitelist?: string[];
 }
 
+export type GuidanceScope = 'once' | 'chapter' | 'project';
+
+export interface GuidanceRule {
+  id: string; // 'rule-' + uuid 前 8 位
+  title: string; // 如「借鉴《玄鉴仙族》的开篇切入」
+  sourceStudyId?: string;
+  sourceBook?: string;
+  techniques: string[];
+  scope: GuidanceScope;
+  scopeChapterId?: string; // scope === 'chapter' 时
+  content: string; // 注入生成的规则文本（≤ 600 字）
+  enabled: boolean;
+  createdAt: string;
+  usedAt?: string; // once 规则被消费后记录
+}
+
 export interface ProjectData {
   id: string;
   title: string;
@@ -157,6 +173,7 @@ export interface ProjectData {
   styleGuard?: StyleGuardConfig;
   bookBible?: BookBible;
   storyFacts?: StoryFact[];
+  guidanceRules?: GuidanceRule[];
   activeChapterId?: string;
   createdAt: string;
   updatedAt: string;
@@ -205,6 +222,29 @@ export interface ChapterSnapshot {
   content: string;
   wordCount: number;
   createdAt: string;
+}
+
+export type AiDraftMode = 'append' | 'next_chapter';
+
+export interface AiDraft {
+  id: string; // 'draft-' + uuid 前 8 位
+  projectId: string;
+  chapterId: string; // 生成时正在查看的章节（锚点）
+  action: 'continue' | 'expand' | 'rewrite' | 'outline' | 'custom';
+  mode: AiDraftMode;
+  targetChapterNum: number;
+  title: string; // next_chapter 时的草稿新章标题，其他为 ''
+  content: string;
+  selection?: { start: number; end: number; text: string }; // rewrite 时的选中原文
+  beatId?: string;
+  instruction: string;
+  modelName: string;
+  profileName: string;
+  wordCount: number;
+  durationMs: number;
+  adopted: boolean;
+  branch?: boolean; // 分支草稿：基于当前章正文生成的另一种写法
+  createdAt: string; // ISO
 }
 
 export function countTextWords(text: string): { cjk: number; total: number } {

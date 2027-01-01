@@ -8,12 +8,14 @@ import type {
   FetchModelsResult,
   FreeModeState,
   ModelProfile,
+  ProfileSnapshotResult,
   StreamChunkEvent,
   StreamDoneEvent,
   StreamErrorEvent,
   StreamRequestInput,
 } from './ai';
 import type {
+  AiDraft,
   ChapterSnapshot,
   CreateProjectInput,
   ExportFileInput,
@@ -30,6 +32,16 @@ export interface AppInfo {
   platform: string;
   electronVersion: string;
   userDataPath: string;
+}
+
+export interface WritingStatsDay {
+  date: string;
+  chars: number;
+}
+
+export interface WritingStatsResult {
+  days: WritingStatsDay[];
+  streak: number;
 }
 
 export interface DiagnosticLogEntry {
@@ -63,11 +75,15 @@ export interface InkForgeBridge extends ResearchBridge {
   deleteProject: (id: string) => Promise<{ ok: boolean }>;
   importTextFile: () => Promise<ImportedTextFile | null>;
   exportFile: (input: ExportFileInput) => Promise<ExportFileResult>;
+  recordWritingStats: (projectId: string, wordCount: number) => Promise<void>;
+  getWritingStats: (days: number) => Promise<WritingStatsResult>;
 
   getAiSettings: () => Promise<AiSettings>;
   saveAiSettings: (settings: AiSettings) => Promise<AiSettings>;
   fetchModels: (profile: ModelProfile) => Promise<FetchModelsResult>;
   testModelConnection: (profile: ModelProfile) => Promise<ConnectionTestResult>;
+  createProfileSnapshot: (profileId?: string) => Promise<ProfileSnapshotResult | null>;
+  releaseProfileSnapshot: (snapshotId: string) => Promise<void>;
   startAiStream: (
     input: StreamRequestInput
   ) => Promise<{ started: boolean; profileName?: string; model?: string }>;
@@ -79,6 +95,8 @@ export interface InkForgeBridge extends ResearchBridge {
   onAiStreamChunk: (handler: (ev: StreamChunkEvent) => void) => () => void;
   onAiStreamDone: (handler: (ev: StreamDoneEvent) => void) => () => void;
   onAiStreamError: (handler: (ev: StreamErrorEvent) => void) => () => void;
+  onRequestFlush: (handler: () => void) => () => void;
+  notifyFlushed: () => Promise<void>;
 
   listPrompts: () => Promise<PromptPreset[]>;
   savePrompts: (presets: PromptPreset[]) => Promise<PromptPreset[]>;
@@ -97,6 +115,13 @@ export interface InkForgeBridge extends ResearchBridge {
     chapterId: string,
     snapshotId: string
   ) => Promise<ChapterSnapshot[]>;
+
+  listAiDrafts: (projectId: string, chapterId: string) => Promise<AiDraft[]>;
+  saveAiDrafts: (
+    projectId: string,
+    chapterId: string,
+    drafts: AiDraft[]
+  ) => Promise<AiDraft[]>;
 }
 
 declare global {

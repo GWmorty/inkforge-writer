@@ -32,6 +32,7 @@ import {
   deslopSeverityLabel,
 } from '../utils/deslopClient';
 import { runAiStreamOnce } from '../utils/streamRunner';
+import { resolveTaskProfileId } from '../utils/taskProfiles';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
 import { ModalDialog } from './ModalDialog';
 
@@ -89,7 +90,11 @@ export function StyleGuardDialog({
     setUpdatingWords(true);
     setSyncError(null);
     try {
-      const profileId = aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined;
+      const profileId = resolveTaskProfileId(
+        aiSettings,
+        'polish',
+        aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined
+      );
       const res = await runAiStreamOnce({
         profileId,
         messages: buildBlacklistUpdateMessages(project, draft.bannedPhrases),

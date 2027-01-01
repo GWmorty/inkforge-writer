@@ -8,6 +8,7 @@ import {
   parseCalibrationOutput,
 } from '../utils/bookAnalyzer';
 import { runAiStreamOnce } from '../utils/streamRunner';
+import { resolveTaskProfileId } from '../utils/taskProfiles';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
 
 interface AiCalibrationBoxProps {
@@ -41,7 +42,11 @@ export function AiCalibrationBox({
     setLastResult(null);
 
     const beforeSnapshot = project;
-    const profileId = aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined;
+    const profileId = resolveTaskProfileId(
+      aiSettings,
+      'planning',
+      aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined
+    );
 
     try {
       const res = await runAiStreamOnce({

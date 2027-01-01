@@ -16,6 +16,7 @@ import {
   parseReferenceAnalysisOutput,
   type ParsedReferenceAnalysis,
 } from '../utils/analysisParser';
+import { resolveTaskProfileId } from '../utils/taskProfiles';
 
 interface ReferencePanelProps {
   references: ReferenceText[];
@@ -114,7 +115,12 @@ export function ReferencePanel({
       return;
     }
 
-    const profileId = aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined;
+    const profileId =
+      resolveTaskProfileId(
+        aiSettings,
+        'extract',
+        aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined
+      ) ?? undefined;
     const reqId = `analyze-${Date.now().toString(36)}`;
     activeReqIdRef.current = reqId;
     analyzingMetaRef.current = { id: ref.id, title: ref.title };
@@ -138,10 +144,13 @@ export function ReferencePanel({
     }
   };
 
+  const analysisProfileId = resolveTaskProfileId(
+    aiSettings,
+    'extract',
+    aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined
+  );
   const analysisProfile =
-    aiSettings.profiles.find(
-      (p) => p.id === (aiSettings.analysisProfileId ?? aiSettings.activeProfileId)
-    ) ?? null;
+    aiSettings.profiles.find((p) => p.id === analysisProfileId) ?? null;
 
   return (
     <div className="ref-panel">

@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import type { AiSettings } from '../types/ai';
 import {
+  type GuidanceRule,
   type OutlineBeat,
   type ProjectData,
   type ReferenceText,
@@ -44,6 +45,7 @@ import {
   detectProjectLatestChapterNumber,
   splitTextIntoChapters,
 } from '../utils/bookAnalyzer';
+import { resolveTaskProfileId } from '../utils/taskProfiles';
 import { AiCalibrationBox } from './AiCalibrationBox';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
 import { ModalDialog } from './ModalDialog';
@@ -64,6 +66,7 @@ interface BookOutlineHubProps {
   onUpdateStoryBrief: (patch: Partial<StoryBrief>) => void;
   onUpdateOutline: (nextOutline: OutlineBeat[]) => void;
   onUpdateStoryArcs: (nextArcs: StoryArcNode[]) => void;
+  onUpdateGuidanceRules: (next: GuidanceRule[]) => void;
   onApplyBackgroundPatch: ProjectPatchApplier;
   onApplyCalibratedProject: (nextProject: ProjectData, explanation: string) => void;
   onWriteFromBeat: (beat: OutlineBeat) => void;
@@ -87,6 +90,7 @@ export function BookOutlineHub({
   onUpdateStoryBrief,
   onUpdateOutline,
   onUpdateStoryArcs,
+  onUpdateGuidanceRules,
   onApplyBackgroundPatch,
   onApplyCalibratedProject,
   onWriteFromBeat,
@@ -95,7 +99,7 @@ export function BookOutlineHub({
   onJumpToBeatsOutline,
   onShowToast,
 }: BookOutlineHubProps) {
-  const [subView, setSubView] = useState<'outline' | 'brief' | 'source' | 'flow'>(
+  const [subView, setSubView] = useState<'outline' | 'brief' | 'source' | 'flow' | 'guidance'>(
     project.outline.length > 0 ? 'outline' : project.storyBrief ? 'brief' : 'source'
   );
   const [selectedRefId, setSelectedRefId] = useState<string | null>(
@@ -163,8 +167,12 @@ export function BookOutlineHub({
     [project.outline, latestChapterNum]
   );
 
-  const analysisProfileId =
+  const defaultAnalysisFallback =
     aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined;
+  const extractProfileId =
+    resolveTaskProfileId(aiSettings, 'extract', defaultAnalysisFallback) ?? undefined;
+  const planningProfileId =
+    resolveTaskProfileId(aiSettings, 'planning', defaultAnalysisFallback) ?? undefined;
 
   const handleSaveManualRef = (e: React.FormEvent) => {
     e.preventDefault();
@@ -183,7 +191,7 @@ export function BookOutlineHub({
       project,
       sourceMode,
       activeRefId: activeRef?.id,
-      profileId: analysisProfileId,
+      profileId: extractProfileId,
       applyPatch: onApplyBackgroundPatch,
     });
   };
@@ -201,7 +209,7 @@ export function BookOutlineHub({
       beatCount,
       authorDirection,
       mode,
-      profileId: analysisProfileId,
+      profileId: planningProfileId,
       applyPatch: onApplyBackgroundPatch,
     });
   };
@@ -222,7 +230,7 @@ export function BookOutlineHub({
   const handleExtractArcs = () => {
     void startStoryArcsJob({
       project,
-      profileId: analysisProfileId,
+      profileId: extractProfileId,
       applyPatch: onApplyBackgroundPatch,
     });
   };
@@ -553,11 +561,19 @@ export function BookOutlineHub({
       <div className={`subtab-bar ${onJumpToBeatsOutline ? 'subtab-3' : 'subtab-4'}`}>
         <button
           type="button"
+          className={`subtab-btn ${subView === 'guidance' ? 'active' : ''}`}
+          onClick={() => setSubView('guidance')}
+        >
+          <Sparkles size={12} />
+          <span>创作指导 ({project.guidanceRules?.length ?? 0})</span>
+        </button>
+        <button
+          type="button"
           className={`subtab-btn ${subView === 'source' ? 'active' : ''}`}
           onClick={() => setSubView('source')}
         >
           <BookMarked size={12} />
-          <span>拆读 ({project.references.length})</span>
+          <span>参考作品 ({project.references.length})</span>
           {analyzing && <span className="busy-pulse-dot" title="后台拆读中" />}
         </button>
         <button
@@ -586,7 +602,7 @@ export function BookOutlineHub({
           title="以宏观事件 + 章节区间节点查看全书脉络与后续大纲"
         >
           <GitBranch size={12} />
-          <span>脉络图</span>
+          <span>剧情线</span>
           {extractingArcs && <span className="busy-pulse-dot" title="后台提炼脉络中" />}
         </button>
       </div>
@@ -625,6 +641,74 @@ export function BookOutlineHub({
       )}
 
       <div className="hub-scroll-area">
+        <div className={`tab-keepalive-pane ${subView === 'guidance' ? 'is-visible' : ''}`}>
+          <div className="ref-panel guidance-panel">
+            {(project.guidanceRules?.length ?? 0) === 0 ? (
+              <div className="empty-box">
+                <Sparkles size={22} />
+                <p>暂无创作指导规则。在「选材拆书」完成拆解后，可把技法应用到这本书。</p>
+              </div>
+            ) : (
+              <div className="guidance-list">
+                {(project.guidanceRules ?? []).map((rule) => (
+                  <div key={rule.id} className="form-field guidance-card">
+                    <div className="guidance-card-head">
+                      <label className="check-chip">
+                        <input
+                          type="checkbox"
+                          checked={rule.enabled}
+                          onChange={(e) =>
+                            onUpdateGuidanceRules(
+                              (project.guidanceRules ?? []).map((r) =>
+                                r.id === rule.id ? { ...r, enabled: e.target.checked } : r
+                              )
+                            )
+                          }
+                        />
+                        <span>启用</span>
+                      </label>
+                      <strong>{rule.title}</strong>
+                      <button
+                        type="button"
+                        className="icon-btn-xs"
+                        title="删除规则"
+                        onClick={() =>
+                          onUpdateGuidanceRules(
+                            (project.guidanceRules ?? []).filter((r) => r.id !== rule.id)
+                          )
+                        }
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                    <div className="guidance-card-meta">
+                      {rule.sourceBook && <span>来源《{rule.sourceBook}》</span>}
+                      <span>
+                        {rule.scope === 'once'
+                          ? '仅下一次生成'
+                          : rule.scope === 'chapter'
+                            ? '当前章节'
+                            : '当前作品'}
+                      </span>
+                    </div>
+                    <div className="guidance-card-techniques">
+                      {rule.techniques.map((t) => (
+                        <span key={t} className="guidance-chip">
+                          {t}
+                        </span>
+                      ))}
+                    </div>
+                    <details>
+                      <summary>查看规则内容</summary>
+                      <article>{rule.content}</article>
+                    </details>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+
         <div className={`tab-keepalive-pane ${subView === 'source' ? 'is-visible' : ''}`}>
           <div className="ref-panel">
             <div className="ref-toolbar">

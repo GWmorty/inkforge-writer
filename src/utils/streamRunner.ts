@@ -2,6 +2,7 @@ import type { ChatMessage } from '../types/ai';
 
 export interface RunStreamOptions {
   profileId?: string | null;
+  profileSnapshotId?: string;
   messages: ChatMessage[];
   temperature?: number;
   maxTokens?: number;
@@ -122,6 +123,7 @@ export function runAiStreamOnce(options: RunStreamOptions): Promise<RunStreamRes
       .startAiStream({
         requestId: reqId,
         profileId: options.profileId ?? undefined,
+        profileSnapshotId: options.profileSnapshotId,
         messages: options.messages,
         temperature: options.temperature,
         maxTokens: options.maxTokens,

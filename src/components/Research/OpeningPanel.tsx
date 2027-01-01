@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { BookOpen, Download, FileUp } from 'lucide-react';
+import { BookOpen, Download, FileUp, CheckCircle2, TriangleAlert } from 'lucide-react';
 import type { Book, Study } from '../../types/research';
 import {
   inspect,
@@ -49,6 +49,8 @@ export function OpeningPanel({
   const api = window.inkforge!;
   const preview = checked.rows[slot - 1]?.chapter;
   const isIntro = mode === '简介';
+  const startLabel =
+    mode === '黄金三章' ? '开始拆解黄金三章' : mode === '深度拆书' ? '开始深度拆书' : '分析作品简介';
   const canTry = !!url.trim() && !short && !isIntro;
   function change(v: string) {
     if (!slot) {
@@ -208,32 +210,36 @@ export function OpeningPanel({
       </small>
       {count > 0 && (
         <>
-          <div className="rs-progress">
-            <strong>正文核对</strong>
-            <span>
-              {checked.rows.filter((r) => !r.error).length} / {count} 章通过
-            </span>
-          </div>
-          <div className="rs-chapters">
-            {checked.rows.map(({ chapter: c, error }, i) => (
-              <button
-                key={i}
-                aria-pressed={slot === i + 1}
-                onClick={() => {
-                  if (source.trim() && !checked.total) {
-                    note('当前文本缺少独立章节标题，请在全部原文中补上“第1章”等标题。');
-                    return;
-                  }
-                  edit(undefined);
-                  select(i + 1);
-                }}
-              >
-                <span>{c?.title || '第' + (i + 1) + '章'}</span>
-                <small className={error ? 'rs-warning' : ''}>
-                  {error || c.body.replace(/\s/g, '').length + ' 字 · 预览'}
-                </small>
-              </button>
-            ))}
+          <div className="rs-check-list">
+            <strong className="rs-check-head">
+              正文核对 · {checked.rows.filter((r) => !r.error).length} / {count} 章通过
+            </strong>
+            {checked.rows.map(({ chapter: c, error }, i) => {
+              const ok = !error;
+              return (
+                <div key={i} className={'rs-check-row' + (ok ? ' ok' : '')}>
+                  {ok ? <CheckCircle2 size={15} /> : <TriangleAlert size={15} />}
+                  <span className="rs-check-no">第 {i + 1} 章</span>
+                  {c?.title && <span className="rs-check-title">{c.title}</span>}
+                  <small className={ok ? 'rs-check-status' : 'rs-warning rs-check-status'}>
+                    {ok ? '已通过检查 · ' + (c?.body ?? '').replace(/\s/g, '').length + ' 字' : error}
+                  </small>
+                  <button
+                    aria-pressed={slot === i + 1}
+                    onClick={() => {
+                      if (source.trim() && !checked.total) {
+                        note('当前文本缺少独立章节标题，请在全部原文中补上“第1章”等标题。');
+                        return;
+                      }
+                      edit(undefined);
+                      select(i + 1);
+                    }}
+                  >
+                    预览
+                  </button>
+                </div>
+              );
+            })}
           </div>
           <button aria-pressed={!slot} onClick={() => select(0)}>
             全部原文 · 识别 {checked.total} 章
@@ -241,28 +247,31 @@ export function OpeningPanel({
           {slot > 0 && <small>正在编辑第 {slot} 章 · 粘贴本章正文即可</small>}
         </>
       )}
-      <textarea
-        className="rs-source rs-input"
-        value={slot ? (editing ?? preview?.body ?? '') : source}
-        onChange={(e) => change(e.target.value)}
-        placeholder={
-          isIntro
-            ? '粘贴简介'
-            : slot
-              ? '粘贴当前章正文'
-              : '粘贴正文，章节标题独立成行，如“第一章 初遇”'
-        }
-      />
-      <small>{slot ? metrics(preview?.body || '') : measurements}</small>
-      {count > 0 && checked.error && (
-        <small className="rs-warning">{checked.error}，请补齐后再分析。</small>
-      )}
+      <details className="rs-ws-source" open={!!checked.error}>
+        <summary>查看 / 编辑原文</summary>
+        <textarea
+          className="rs-source rs-input"
+          value={slot ? (editing ?? preview?.body ?? '') : source}
+          onChange={(e) => change(e.target.value)}
+          placeholder={
+            isIntro
+              ? '粘贴简介'
+              : slot
+                ? '粘贴当前章正文'
+                : '粘贴正文，章节标题独立成行，如“第一章 初遇”'
+          }
+        />
+        <small>{slot ? metrics(preview?.body || '') : measurements}</small>
+        {count > 0 && checked.error && (
+          <small className="rs-warning">{checked.error}，请补齐后再分析。</small>
+        )}
+      </details>
       <button
         className="rs-primary"
         disabled={!source.trim() || !!checked.error}
         onClick={() => void work('拆解中', start)}
       >
-        {mode === '黄金三章' ? '一键拆解黄金三章' : '开始拆解'}
+        {startLabel}
       </button>
     </section>
   );

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BookOpen, CheckCircle2, Layers, Info, TriangleAlert, Sparkles } from 'lucide-react';
 import { ModalDialog } from '../ModalDialog';
+import { getResearchTokenLimits } from '../../utils/research/researchRunner';
 
 type Prompt = {
   title: string;
@@ -48,6 +49,7 @@ export function useResearchConfirm(visible: boolean) {
     done?.(value);
   }
   const a = prompt?.analysis;
+  const tokenLimits = a ? getResearchTokenLimits(a.model) : null;
   const Icon = prompt?.danger ? TriangleAlert : Info;
   const modal =
     prompt &&
@@ -112,8 +114,9 @@ export function useResearchConfirm(visible: boolean) {
                 ))}
               </ol>
               <p>
-                {prompt.message}每次请求上限 8192 Token，截断时上调至 16384
-                并重试一次。汇总和重试可能额外计费。
+                {prompt.message}每次请求上限{' '}
+                {tokenLimits!.initial.toLocaleString('zh-CN')} Token，截断时上调至{' '}
+                {tokenLimits!.retry.toLocaleString('zh-CN')} 并重试一次。汇总和重试可能额外计费。
               </p>
             </>
           ) : (

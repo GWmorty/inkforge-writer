@@ -35,6 +35,7 @@ import {
 } from '../../utils/briefBuilder';
 import { runStructuredJsonPrompt } from '../../utils/jsonHelper';
 import { runAiStreamOnce } from '../../utils/streamRunner';
+import { resolveTaskProfileId } from '../../utils/taskProfiles';
 import { ModalDialog } from '../ModalDialog';
 import { WizardStep1Idea } from './WizardStep1Idea';
 import { WizardStep2Outline, type OutlineAdjustScope } from './WizardStep2Outline';
@@ -224,7 +225,7 @@ export function BookWizardModal({
       });
       const { data } = await runStructuredJsonPrompt<{ ideas?: IdeaCandidate[] }>({
         taskLabel: '灵感三方向激发',
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -259,7 +260,7 @@ export function BookWizardModal({
       });
       const { data } = await runStructuredJsonPrompt<{ ideaText?: string }>({
         taskLabel: '脑洞扩展',
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -329,7 +330,7 @@ export function BookWizardModal({
       });
       const { data } = await runStructuredJsonPrompt<OutlineJsonPayload>({
         taskLabel: '立项总纲生成',
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -359,7 +360,7 @@ export function BookWizardModal({
       });
       const { data } = await runStructuredJsonPrompt<{ titleOptions?: WizardTitleOption[] }>({
         taskLabel: '书名候选生成',
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -392,7 +393,7 @@ export function BookWizardModal({
         bookContext: getBookContextSummary(),
       });
       const res = await runAiStreamOnce({
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -419,7 +420,7 @@ export function BookWizardModal({
         currentIntro: draft.intro.trim(),
       });
       const res = await runAiStreamOnce({
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -461,7 +462,7 @@ export function BookWizardModal({
       });
       const { data } = await runStructuredJsonPrompt<OutlineJsonPayload>({
         taskLabel: `总纲定向调整(${scope})`,
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -573,7 +574,7 @@ export function BookWizardModal({
       });
       const { data } = await runStructuredJsonPrompt<BibleJsonPayload>({
         taskLabel: '整套设定生成',
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },
@@ -616,7 +617,7 @@ export function BookWizardModal({
       });
       const { data } = await runStructuredJsonPrompt<BibleJsonPayload>({
         taskLabel: `设定定向调整(${scope})`,
-        profileId: aiSettings.activeProfileId,
+        profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
           { role: 'user', content: userText },

@@ -14,6 +14,7 @@ import {
 import type { AiSettings } from '../types/ai';
 import type { Chapter, ForeshadowItem, ProjectData } from '../types/models';
 import { buildChapterSummaryMessages } from '../utils/analysisParser';
+import { resolveTaskProfileId } from '../utils/taskProfiles';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
 import { ModalDialog } from './ModalDialog';
 
@@ -104,7 +105,12 @@ export function ForeshadowPanel({
       return;
     }
 
-    const profileId = aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined;
+    const profileId =
+      resolveTaskProfileId(
+        aiSettings,
+        'extract',
+        aiSettings.analysisProfileId ?? aiSettings.activeProfileId ?? undefined
+      ) ?? undefined;
     const reqId = `sum-${Date.now().toString(36)}`;
     activeReqIdRef.current = reqId;
     bufferRef.current = '';

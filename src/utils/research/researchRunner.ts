@@ -10,6 +10,7 @@ import { selectedSource } from './opening';
 import { unique } from './rankStats';
 type Context = {
   profileId: string;
+  profileSnapshotId?: string;
   modelName?: string;
   signal: AbortSignal;
   stream: (s: string) => void;
@@ -20,6 +21,11 @@ type Context = {
 function isReasoningModel(model?: string): boolean {
   if (!model) return false;
   return /reasoner|r1|thinking|flash|qwq|\bo1\b|\bo3\b|\bo4\b/i.test(model);
+}
+export function getResearchTokenLimits(modelName?: string): { initial: number; retry: number } {
+  return isReasoningModel(modelName)
+    ? { initial: 16384, retry: 32768 }
+    : { initial: 8192, retry: 16384 };
 }
 function valid(o: unknown, keys: string[]) {
   return !!o && keys.every((k) => typeof (o as Record<string, unknown>)[k] === 'string');
@@ -47,8 +53,9 @@ async function ask<T>(
   check: (r: T) => boolean,
 ): Promise<T> {
   const reasoningModel = isReasoningModel(ctx.modelName);
-  let maxTokens = reasoningModel ? 16384 : 8192;
-  const retryMaxTokens = reasoningModel ? 32768 : 16384;
+  const limits = getResearchTokenLimits(ctx.modelName);
+  let maxTokens = limits.initial;
+  const retryMaxTokens = limits.retry;
   const thinkingHint = reasoningModel
     ? '请保持推理简明扼要（控制在 600 字以内），不要在思考中重复大段原文，尽快直接输出完整 JSON。'
     : '';
@@ -58,6 +65,7 @@ async function ask<T>(
     let reasoningChars = 0;
     const res = await runAiStreamOnce({
       profileId: ctx.profileId,
+      profileSnapshotId: ctx.profileSnapshotId,
       signal: ctx.signal,
       temperature: 0.45,
       maxTokens,
@@ -106,7 +114,7 @@ async function ask<T>(
       : p.ok
         ? '返回的字段缺失或类型不符'
         : '未返回可解析的 JSON';
-    if (i === 1) throw Error('模型重试后仍' + reason + '。已完成的批次已保留，可从历史记录继续。');
+    if (i === 1) throw Error('模型重试后仍' + reason + '。已完成的批次已保留，可从拆书库继续。');
     retry = '上次' + reason + '。请检查字段类型，精简重写完整 JSON。';
     ctx.onRetry?.('模型' + reason + '，正在重试一次。');
   }
