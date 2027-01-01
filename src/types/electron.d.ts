@@ -96,7 +96,7 @@ export interface InkForgeBridge extends ResearchBridge {
   onAiStreamDone: (handler: (ev: StreamDoneEvent) => void) => () => void;
   onAiStreamError: (handler: (ev: StreamErrorEvent) => void) => () => void;
   onRequestFlush: (handler: () => void) => () => void;
-  notifyFlushed: () => Promise<void>;
+  notifyFlushed: (saved: boolean) => Promise<void>;
 
   listPrompts: () => Promise<PromptPreset[]>;
   savePrompts: (presets: PromptPreset[]) => Promise<PromptPreset[]>;

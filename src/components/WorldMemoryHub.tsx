@@ -1,4 +1,4 @@
-import { useState, useSyncExternalStore } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import { Activity, Bookmark, Network, Users } from 'lucide-react';
 import type { AiSettings } from '../types/ai';
 import type {
@@ -26,6 +26,7 @@ import { ModalDialog } from './ModalDialog';
 import { StateTimelinePanel } from './StateTimelinePanel';
 
 interface WorldMemoryHubProps {
+  jobRequest?: Pick<import('../utils/backgroundJobs').BackgroundJobState, 'kind'> | null;
   project: ProjectData;
   activeChapter: Chapter | null;
   aiSettings: AiSettings;
@@ -45,6 +46,7 @@ interface WorldMemoryHubProps {
 }
 
 export function WorldMemoryHub({
+  jobRequest,
   project,
   activeChapter,
   aiSettings,
@@ -63,6 +65,10 @@ export function WorldMemoryHub({
   onShowToast,
 }: WorldMemoryHubProps) {
   const [sub, setSub] = useState<'lore' | 'relations' | 'timeline' | 'foreshadow'>('lore');
+  useEffect(() => {
+    if (jobRequest?.kind === 'relations') setSub('relations');
+    if (jobRequest?.kind === 'state_timeline') setSub('timeline');
+  }, [jobRequest]);
   const [loreModalOpen, setLoreModalOpen] = useState(false);
   const [loreModalEditId, setLoreModalEditId] = useState<string | null>(null);
   const [relationModalOpen, setRelationModalOpen] = useState(false);

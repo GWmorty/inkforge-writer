@@ -203,6 +203,7 @@ export function TaskCenterPopover({
               </div>
               <div className="task-center-banner-text">{job.banner}</div>
               <div className="task-center-actions">
+                <button type="button" className="task-center-action-btn" onClick={() => onView(job)}>查看结果</button>
                 <button
                   type="button"
                   className="task-center-action-btn"

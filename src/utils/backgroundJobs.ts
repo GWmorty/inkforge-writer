@@ -33,6 +33,8 @@ export type BackgroundJobKind =
   | 'state_timeline'
   | 'outline_plan'
   | 'research'
+  | 'fine_write'
+  | 'library'
   | 'quick_play';
 
 export interface BackgroundJobState {
@@ -40,6 +42,7 @@ export interface BackgroundJobState {
   projectId: string;
   projectTitle: string;
   kind: BackgroundJobKind;
+  chapterId?: string;
   running: boolean;
   stage: string;
   streamPreview?: string;
@@ -60,6 +63,8 @@ export const KIND_LABELS: Record<BackgroundJobKind, string> = {
   outline_plan: '大纲规划',
   research: '拆书分析',
   quick_play: '耍一本生成',
+  fine_write: '精细拆写',
+  library: '批量研读',
 };
 
 export interface TaskMeta {
@@ -156,6 +161,10 @@ export function cancelBackgroundJob(projectId: string, kind: BackgroundJobKind):
   const ctrl = controllersMap.get(key);
   if (ctrl) {
     ctrl.abort();
+    if (['fine_write', 'library', 'full_analyze'].includes(jobsMap.get(key)?.kind ?? '')) {
+      updateTask(key, { stage: '正在停止…' });
+      return;
+    }
     controllersMap.delete(key);
   }
   metaMap.delete(key);
@@ -181,6 +190,7 @@ export function clearJobMessage(projectId: string, kind: BackgroundJobKind): voi
 export function beginTask(input: {
   key: string;
   kind: BackgroundJobKind;
+  chapterId?: string;
   projectId?: string;
   projectTitle: string;
   label?: string;
@@ -202,6 +212,7 @@ export function beginTask(input: {
     projectId,
     projectTitle,
     kind,
+    chapterId: input.chapterId,
     running: true,
     stage: '',
     streamPreview: '',
@@ -265,6 +276,10 @@ export function cancelTask(key: string): void {
   const ctrl = controllersMap.get(key);
   if (ctrl) {
     ctrl.abort();
+    if (['fine_write', 'library', 'full_analyze'].includes(jobsMap.get(key)?.kind ?? '')) {
+      updateTask(key, { stage: '正在停止…' });
+      return;
+    }
     controllersMap.delete(key);
   }
   metaMap.delete(key);
@@ -695,6 +710,7 @@ export async function startStateTimelineJob(params: {
 export async function startFullAnalyzeJob(params: {
   project: ProjectData;
   sourceMode: 'ref' | 'all_chapters';
+  concurrency?: 1 | 2;
   activeRefId?: string;
   profileId?: string;
   applyPatch: ProjectPatchApplier;
@@ -731,7 +747,7 @@ export async function startFullAnalyzeJob(params: {
   controllersMap.set(key, controller);
   upsertJob(project.id, project.title, 'full_analyze', {
     running: true,
-    stage: '正在准备全章覆盖拆读（切页/切书可继续后台运行）…',
+    stage: '正在计算拆读范围…', progress: undefined,
     error: null,
     banner: null,
     startedAt: Date.now(),
@@ -743,16 +759,14 @@ export async function startFullAnalyzeJob(params: {
     const latestChapterNum = detectProjectLatestChapterNumber(project);
     const detectedNum = Math.max(detectMaxChapterNumberInText(combinedText), latestChapterNum);
     const chunks = splitBookIntoChunks(combinedText, 13500);
-    const digests: ChunkDigest[] = [];
+    const ordered: Array<ChunkDigest | undefined> = [];
     let filteredChunks = 0;
     let lastChunkError: string | null = null;
-
-    for (const chunk of chunks) {
-      if (controller.signal.aborted) return;
-      upsertJob(project.id, project.title, 'full_analyze', {
-        stage: `全书拆读第 ${chunk.index + 1}/${chunk.total} 段（${chunk.label}）…`,
-      });
-
+    let parallel = params.concurrency === 2;
+    const started = Date.now();
+    const coverage = chunks.reduce((n, c) => n + c.text.length, 0);
+    const retries = new Set<number>();
+    const readChunk = async (chunk: (typeof chunks)[number], retry = false) => {
       const runOneChunk = () =>
         runAiStreamOnce({
           profileId,
@@ -770,44 +784,61 @@ export async function startFullAnalyzeJob(params: {
           filteredChunks += 1;
           lastChunkError =
             lastChunkError || '接口返回空内容（可能触发了云端敏感词静默拦截或模型输出为空）';
-          continue;
+          return;
         }
-        digests.push(parseChunkReadOutput(chunk.label, res.content));
+        ordered[chunk.index] = parseChunkReadOutput(chunk.label, res.content);
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         lastChunkError = msg;
 
         // Immediately abort & surface fatal auth / quota / model-not-found / network errors
         if (isFatalApiError(msg)) {
+          controller.abort();
           upsertJob(project.id, project.title, 'full_analyze', {
             error: `拆读中断：${msg}（请先在右上角「模型配置」点击「测试连接」并点击「保存配置」）`,
           });
           return;
         }
 
-        // Brief backoff retry once on 429 rate limit
-        if (/\(429\)|限流/.test(msg) && !controller.signal.aborted) {
-          upsertJob(project.id, project.title, 'full_analyze', {
-            stage: `触发接口限流，等待 2 秒后自动重试第 ${chunk.index + 1}/${chunk.total} 段…`,
-          });
-          await sleepMs(2000);
-          try {
-            const retryRes = await runOneChunk();
-            if (retryRes.aborted) return;
-            if (retryRes.content.trim()) {
-              digests.push(parseChunkReadOutput(chunk.label, retryRes.content));
-              continue;
-            }
-          } catch (retryErr) {
-            lastChunkError = retryErr instanceof Error ? retryErr.message : String(retryErr);
-          }
+        // 等在途请求全部结束后，再从主队列单路重试，避免在限流期继续发请求。
+        if (!retry && /\b429\b|限流/.test(msg) && !controller.signal.aborted) {
+          parallel = false;
+          retries.add(chunk.index);
+          return;
         }
 
         filteredChunks += 1;
       }
+    };
+    let next = 0;
+    let done = 0;
+    const worker = async (secondary: boolean) => {
+      while (!controller.signal.aborted && !retries.size && next < chunks.length && (!secondary || parallel)) {
+        const chunk = chunks[next++];
+        upsertJob(project.id, project.title, 'full_analyze', {
+          stage: `${parallel ? '双路' : '单路'}拆读 · 已完成 ${done}/${chunks.length} 段 · 取材约 ${coverage.toLocaleString()}/${combinedText.length.toLocaleString()} 字 · ${Math.round((Date.now() - started) / 1000)} 秒`,
+          progress: { done, total: chunks.length + 1 },
+        });
+        await readChunk(chunk);
+        if (!retries.has(chunk.index)) done++;
+      }
+    };
+    await Promise.all([worker(false), worker(true)]);
+    while (retries.size && !controller.signal.aborted) {
+      upsertJob(project.id, project.title, 'full_analyze', {
+        stage: '接口限流，等待 2 秒后单路重试…',
+      });
+      await sleepMs(2000);
+      for (const index of retries) {
+        if (controller.signal.aborted) return;
+        await readChunk(chunks[index], true);
+        done++;
+      }
+      retries.clear();
+      await worker(false);
     }
-
     if (controller.signal.aborted) return;
+    const digests = ordered.filter((d): d is ChunkDigest => !!d);
     if (digests.length === 0) {
       upsertJob(project.id, project.title, 'full_analyze', {
         error: lastChunkError
@@ -819,6 +850,7 @@ export async function startFullAnalyzeJob(params: {
 
     upsertJob(project.id, project.title, 'full_analyze', {
       stage: '正在汇总故事简报、事件脉络、全量人物、关系网与伏笔…',
+      progress: { done, total: chunks.length + 1 },
     });
 
     let synthContent = '';
@@ -839,7 +871,7 @@ export async function startFullAnalyzeJob(params: {
 
     if (!synthContent && !controller.signal.aborted) {
       upsertJob(project.id, project.title, 'full_analyze', {
-        stage: '检测到原著末尾触发云端过滤，正在改用纯净摘要二次汇总…',
+        stage: '首次汇总未返回结果，正在仅使用分段笔记重试…',
       });
       try {
         const retryRes = await runAiStreamOnce({
@@ -860,7 +892,7 @@ export async function startFullAnalyzeJob(params: {
     const synthesis = parseBookSynthesisOutput(synthContent, detectedNum, digests, combinedText);
     const now = new Date().toISOString();
     const filterNote =
-      filteredChunks > 0 ? `（其中 ${filteredChunks} 段疑似被云端过滤已跳过）` : '';
+      filteredChunks > 0 ? `（其中 ${filteredChunks} 段未获取结果，已跳过）` : '';
 
     await applyPatch(
       project.id,
@@ -914,7 +946,7 @@ export async function startFullAnalyzeJob(params: {
   } finally {
     if (snapshotId) await window.inkforge?.releaseProfileSnapshot(snapshotId).catch(() => undefined);
     controllersMap.delete(key);
-    upsertJob(project.id, project.title, 'full_analyze', { running: false, stage: '' });
+    upsertJob(project.id, project.title, 'full_analyze', { running: false, stage: '', progress: undefined });
   }
 }
 

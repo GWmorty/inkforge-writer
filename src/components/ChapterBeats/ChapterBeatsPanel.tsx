@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import {
   AlertTriangle,
   ArrowDown,
@@ -42,6 +42,7 @@ import {
   renderPromptTemplate,
 } from '../../prompts/bookCreationPrompts';
 import {
+  beginTask, updateTask, endTask, cancelTask, isTaskRunning, dismissTask,
   cancelBackgroundJob,
   getBackgroundJobsSnapshot,
   startOutlinePlanJob,
@@ -56,7 +57,7 @@ import {
 import {
   buildBibleContextForCheck,
   buildWritingBriefMessages,
-  ensureProjectBookBible,
+  ensureProjectBookBible, syncBookBibleToProject,
   findVolumeAndStage,
   getPreviousChapterTail,
 } from '../../utils/briefBuilder';
@@ -87,7 +88,9 @@ interface ChapterBeatsPanelProps {
   onAppendBatchChapters: (volumeId: string, chapters: BatchChapterCandidate[]) => void;
   onOpenBeatInBeats: (beat: OutlineBeat) => void;
   onWriteFromBeat: (beat: OutlineBeat) => void;
-  onApplyDraftToChapter: (content: string, mode: 'replace' | 'append') => void;
+  onApplyDraftToChapter: (chapterId: string, content: string, mode: 'replace' | 'append') => Promise<void>;
+  onEditDraft: (content: string) => void;
+  chapterRequest?: { chapterId?: string } | null;
   onOpenStoryBible: (
     tab?: 'profile' | 'volumes' | 'characters' | 'world' | 'storylines' | 'facts'
   ) => void;
@@ -115,7 +118,7 @@ export function ChapterBeatsPanel({
   onAppendBatchChapters,
   onOpenBeatInBeats,
   onWriteFromBeat,
-  onApplyDraftToChapter,
+  onApplyDraftToChapter, onEditDraft, chapterRequest,
   onOpenStoryBible,
   onShowToast,
 }: ChapterBeatsPanelProps) {
@@ -127,6 +130,10 @@ export function ChapterBeatsPanel({
     setLastHandledOutlineNonce(outlineTabRequestNonce);
     setInnerTab('outline');
   }
+
+  useEffect(() => {
+    if (chapterRequest) setInnerTab('chapter');
+  }, [chapterRequest]);
 
   // Subscribe to background outline planning job
   const allBgJobs = useSyncExternalStore(
@@ -231,12 +238,85 @@ export function ChapterBeatsPanel({
   const [charPickerOpen, setCharPickerOpen] = useState(false);
   const [charSearch, setCharSearch] = useState('');
 
-  const [busyTask, setBusyTask] = useState<string | null>(null);
+  const [localTask, setBusyTask] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [streamDraft, setStreamDraft] = useState('');
-  const [streamMode, setStreamMode] = useState<
-    'from_scratch' | 'continue_draft' | 'rewrite' | 'minimal_revise'
-  >('from_scratch');
+  const jobKey = 'fine:' + project.id + ':' + chapter?.id;
+  const fineJob = allBgJobs.find(j => j.key === jobKey);
+  const [writing, setWriting] = useState<{ id: string; content: string } | null>(null);
+  const applying = !!writing && writing.id === chapter?.id;
+  const busyTask = applying ? '正在写入并保存…' : fineJob?.running ? fineJob.stage || '正在准备…' : localTask;
+  const streamDraft = (applying && writing.content) || fineJob?.streamPreview || chapter?.beatsDraft?.content || '';
+  const streamMode = chapter?.beatsDraft?.mode ?? 'from_scratch';
+  const previewRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (innerTab === 'chapter' && !fineJob?.running && chapter?.beatsDraft && (fineJob?.endedAt || chapterRequest))
+      previewRef.current?.scrollIntoView({ block: 'nearest' });
+  }, [innerTab, fineJob?.endedAt, chapterRequest, chapter?.id]);
+
+  type FineMode = NonNullable<Chapter['beatsDraft']>['mode'];
+  const runFine = async (
+    title: string, mode: FineMode | null, role: 'planning' | 'writing' | 'polish',
+    execute: (ctx: {
+      ac: AbortController; profileSnapshotId: string;
+      stage: (text: string) => void; preview: (text: string) => void;
+    }) => Promise<void>
+  ) => {
+    if (!chapter || isTaskRunning(jobKey) || !window.inkforge) return;
+    const ac = new AbortController();
+    beginTask({ key: jobKey, kind: 'fine_write', projectId: project.id, chapterId: chapter.id,
+      projectTitle: project.title, label: title + ' · ' + project.title + ' / ' + chapter.title, controller: ac });
+    const stage = (text: string) => updateTask(jobKey, { stage: text });
+    let draft = '';
+    const preview = (text: string) => {
+      draft = text;
+      updateTask(jobKey, { streamPreview: text });
+    };
+    stage(title + ' · 正在准备…');
+    setErrorMsg(null);
+    let error: string | null = null;
+    let snapshotId: string | undefined;
+    try {
+      const profileId = resolveTaskProfileId(aiSettings, role, aiSettings.activeProfileId);
+      const snapshot = await window.inkforge.createProfileSnapshot(profileId ?? undefined);
+      if (!snapshot) throw Error('请先配置模型');
+      snapshotId = snapshot.snapshotId;
+      if (!ac.signal.aborted) await execute({ ac, profileSnapshotId: snapshotId, stage, preview });
+      if (mode && !draft.trim() && !ac.signal.aborted) throw Error('模型没有返回正文，请检查模型配置或重试。');
+    } catch (err) {
+      if (!ac.signal.aborted) error = err instanceof Error ? err.message : String(err);
+    }
+    if (snapshotId) await window.inkforge.releaseProfileSnapshot(snapshotId).catch(() => undefined);
+    let saveFailed = false;
+    if (mode && draft.trim()) {
+      stage('正在保存章节草稿…');
+      try {
+        await onApplyBackgroundPatch(project.id, prev => {
+          if (!prev.chapters.some(c => c.id === chapter.id)) throw Error('目标章节已删除');
+          return { ...prev, chapters: prev.chapters.map(c => c.id === chapter.id
+            ? { ...c, beatsDraft: { mode, content: draft } } : c) };
+        }, chapter.title + (ac.signal.aborted || error ? ' · 已保留部分草稿' : ' · 草稿已保存'));
+      } catch (err) {
+        saveFailed = true;
+        error = '草稿保存失败，请复制保留：' + String(err);
+      }
+    }
+    const banner = ac.signal.aborted ? (draft ? '已停止，已保留部分草稿' : null)
+      : mode ? '已保存 ' + draft.replace(/\s/g, '').length + ' 字，待确认写入' : '细纲已保存';
+    endTask(jobKey, { error, banner: error ? null : banner });
+    if (saveFailed) updateTask(jobKey, { streamPreview: draft });
+  };
+
+  const applyDraft = async (mode: 'replace' | 'append') => {
+    if (!chapter || !streamDraft.trim() || busyTask) return;
+    setWriting({ id: chapter.id, content: streamDraft });
+    setErrorMsg(null);
+    try {
+      await onApplyDraftToChapter(chapter.id, streamDraft, mode);
+      dismissTask(jobKey);
+    } catch (err) {
+      setErrorMsg('未能写入：' + String(err));
+    } finally { setWriting(null); }
+  };
 
   // P1: Fact Extraction Candidate Drawer
   const [extractedFacts, setExtractedFacts] = useState<Array<StoryFact & { checked: boolean }>>(
@@ -276,6 +356,7 @@ export function ChapterBeatsPanel({
   };
 
   const handleStop = () => {
+    if (fineJob?.running) return cancelTask(jobKey);
     abortRef.current?.abort();
     abortRef.current = null;
     setBusyTask(null);
@@ -365,13 +446,8 @@ export function ChapterBeatsPanel({
 
   const handleExpandBeats = async () => {
     if (!chapter || !currentPlan) return;
-    abortRef.current?.abort();
-    const ac = new AbortController();
-    abortRef.current = ac;
-    setBusyTask(`正在将本章章纲拆解为 ${beatCount} 拍具体场景细纲…`);
-    setErrorMsg(null);
-
-    try {
+    await runFine('展开细纲', null, 'planning', async ({ ac, profileSnapshotId, stage: report }) => {
+      report(`正在将本章章纲拆解为 ${beatCount} 拍具体场景细纲…`);
       const preset = getEffectiveBookCreationPrompt(
         presets,
         BOOK_CREATION_PROMPT_IDS.chapterBeats
@@ -396,7 +472,7 @@ export function ChapterBeatsPanel({
       });
 
       const { data } = await runStructuredJsonPrompt<{ beats?: string[]; endHook?: string }>({
-        taskLabel: '单章细纲拍子展开',
+        taskLabel: '单章细纲拍子展开', profileSnapshotId,
         profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
@@ -408,19 +484,16 @@ export function ChapterBeatsPanel({
           Array.isArray(d.beats) && d.beats.length > 0 ? null : '未返回 beats 数组',
       });
 
-      updateCurrentPlan({
-        beats: (data.beats ?? []).map((b) => String(b).trim()).filter(Boolean),
-        endHook: typeof data.endHook === 'string' ? data.endHook.trim() : currentPlan.endHook,
-      });
-      onShowToast(`已展开 ${(data.beats ?? []).length} 拍细纲，可自由增删排序后直接出稿`);
-    } catch (err) {
-      if (!ac.signal.aborted) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (abortRef.current === ac) abortRef.current = null;
-      setBusyTask(null);
-    }
+      if (ac.signal.aborted) return;
+      await onApplyBackgroundPatch(project.id, prev => {
+        if (!prev.chapters.some(c => c.id === chapter.id)) throw Error('目标章节已删除');
+        const next = ensureProjectBookBible(prev);
+        const plan = next.chapterPlans[chapter.id] ?? currentPlan;
+        const updated = { ...plan, beats: data.beats!.map(b => String(b).trim()).filter(Boolean),
+          endHook: typeof data.endHook === 'string' ? data.endHook.trim() : plan.endHook };
+        return syncBookBibleToProject(prev, { ...next, chapterPlans: { ...next.chapterPlans, [chapter.id]: updated }, updatedAt: Date.now() });
+      }, chapter.title + ' · 细纲已展开');
+    });
   };
 
   const computeStageMaxTokens = (words: number) =>
@@ -431,19 +504,10 @@ export function ChapterBeatsPanel({
     appendToCurrentPreview = false
   ) => {
     if (!chapter || !currentPlan) return;
-    abortRef.current?.abort();
-    const ac = new AbortController();
-    abortRef.current = ac;
     const prevPreview = appendToCurrentPreview ? streamDraft : '';
-    setStreamMode(appendToCurrentPreview ? streamMode : mode);
-    if (!appendToCurrentPreview) {
-      setStreamDraft('');
-    }
-    setErrorMsg(null);
-
     const targetWords = Math.max(500, currentPlan.targetWords || 2500);
-
-    try {
+    await runFine(mode === 'continue_draft' ? '续写正文' : mode === 'rewrite' ? '重写正文' : '按纲生成',
+      appendToCurrentPreview ? streamMode : mode, 'writing', async ({ ac, profileSnapshotId, stage, preview }) => {
       if (!appendToCurrentPreview) {
         await createAutoSafetySnapshot(
           mode === 'continue_draft' ? '按纲续写前自动快照' : '按纲生成正文前自动快照'
@@ -475,7 +539,7 @@ export function ChapterBeatsPanel({
         actDirective?: string;
         labelPrefix: string;
       }): Promise<{ text: string; aborted: boolean }> => {
-        setBusyTask(params.labelPrefix);
+        stage(params.labelPrefix);
         const { messages, temperature } = buildWritingBriefMessages({
           project,
           chapter,
@@ -504,6 +568,7 @@ export function ChapterBeatsPanel({
         const baseBeforeAct = stitched;
 
         const res = await runAiStreamOnce({
+          profileSnapshotId,
           profileId: resolveTaskProfileId(aiSettings, 'writing', aiSettings.activeProfileId),
           messages,
           temperature,
@@ -517,14 +582,15 @@ export function ChapterBeatsPanel({
             if (now - lastUiFlushAt < 90) return;
             lastUiFlushAt = now;
             if (!acc && reasoningChars > 0) {
-              setBusyTask(
+              stage(
                 `${params.labelPrefix}（模型思考中 ${reasoningChars} 字）…`
               );
             } else if (acc) {
               const combinedPreview = baseBeforeAct ? `${baseBeforeAct}\n\n${acc}` : acc;
               const totalNow = combinedPreview.replace(/\s+/g, '').length;
-              setBusyTask(`${params.labelPrefix}（累计已生成 ${totalNow} / ${targetWords} 字）…`);
-              setStreamDraft(combinedPreview);
+              updateTask(jobKey, { progress: { done: totalNow, total: targetWords } });
+              stage(`${params.labelPrefix}（累计已生成 ${totalNow} / ${targetWords} 字）…`);
+              preview(combinedPreview);
             }
           },
         });
@@ -584,7 +650,7 @@ export function ChapterBeatsPanel({
         if (actRes.aborted) break;
         if (actRes.text) {
           stitched = stitched ? `${stitched}\n\n${actRes.text}` : actRes.text;
-          setStreamDraft(stitched);
+          preview(stitched);
         }
       }
 
@@ -610,22 +676,11 @@ export function ChapterBeatsPanel({
         });
         if (!topUpRes.aborted && topUpRes.text) {
           stitched = `${stitched}\n\n${topUpRes.text}`;
-          setStreamDraft(stitched);
+          preview(stitched);
         }
       }
 
-      if (!ac.signal.aborted && stitched) {
-        const finalWords = stitched.replace(/\s+/g, '').length;
-        onShowToast(`正文生成完成（共 ${finalWords} 字），可直接编辑预览内容或继续续写`);
-      }
-    } catch (err) {
-      if (!ac.signal.aborted) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (abortRef.current === ac) abortRef.current = null;
-      setBusyTask(null);
-    }
+    });
   };
 
   // P1: Extract Story Facts & Foreshadows
@@ -786,15 +841,8 @@ export function ChapterBeatsPanel({
     }
 
     setConflictModalOpen(false);
-    abortRef.current?.abort();
-    const ac = new AbortController();
-    abortRef.current = ac;
-    setStreamMode('minimal_revise');
-    setStreamDraft('');
-    setBusyTask(`正在按 ${chosen.length} 条冲突清单执行最小改动修订…`);
-    setErrorMsg(null);
-
-    try {
+    await runFine('最小改动修订', 'minimal_revise', 'polish', async ({ ac, profileSnapshotId, stage, preview }) => {
+      stage(`正在按 ${chosen.length} 条冲突清单执行最小改动修订…`);
       await createAutoSafetySnapshot('设定冲突最小改动修订前自动快照');
       const preset = getEffectiveBookCreationPrompt(
         presets,
@@ -814,6 +862,7 @@ export function ChapterBeatsPanel({
       let lastReviseFlush = 0;
       let reviseReasonChars = 0;
       const res = await runAiStreamOnce({
+        profileSnapshotId,
         profileId: resolveTaskProfileId(aiSettings, 'polish', aiSettings.activeProfileId),
         messages: [
           { role: 'system', content: preset.systemPrompt },
@@ -827,29 +876,20 @@ export function ChapterBeatsPanel({
           if (now - lastReviseFlush < 90) return;
           lastReviseFlush = now;
           if (!acc && reviseReasonChars > 0) {
-            setBusyTask(`模型核对思考中（已思考 ${reviseReasonChars} 字）…`);
+            stage(`模型核对思考中（已思考 ${reviseReasonChars} 字）…`);
           } else if (acc) {
-            setBusyTask(`正在最小改动修订（已输出 ${acc.replace(/\s+/g, '').length} 字）…`);
-            setStreamDraft(acc);
+            stage(`正在最小改动修订（已输出 ${acc.replace(/\s+/g, '').length} 字）…`);
+            preview(acc);
           }
         },
       });
 
       if (!res.aborted) {
-        setStreamDraft(res.content);
-        onShowToast('最小改动修订已完成，请在下方预览确认后覆盖写入');
+        preview(res.content);
       }
-    } catch (err) {
-      if (!ac.signal.aborted) {
-        setErrorMsg(err instanceof Error ? err.message : String(err));
-      }
-    } finally {
-      if (abortRef.current === ac) abortRef.current = null;
-      setBusyTask(null);
-    }
+    });
   };
 
-  // Batch plan next 6~10 chapters directly into sidebar directory
   const handleGenerateBatchChapters = async () => {
     abortRef.current?.abort();
     const ac = new AbortController();
@@ -1035,6 +1075,7 @@ export function ChapterBeatsPanel({
               type="button"
               className="btn-danger-sm"
               style={{ marginLeft: 'auto' }}
+              disabled={applying}
               onClick={handleStop}
             >
               <Square size={10} />
@@ -1044,7 +1085,7 @@ export function ChapterBeatsPanel({
         </div>
       )}
 
-      {errorMsg && <div className="inline-error">{errorMsg}</div>}
+      {(errorMsg || fineJob?.error) && <div className="inline-error">{errorMsg || fineJob?.error}</div>}
 
       {innerTab === 'chapter' ? (
         <>
@@ -1419,9 +1460,10 @@ export function ChapterBeatsPanel({
               </div>
             )}
 
-            {streamDraft && (
-              <div className="beats-preview-box">
+            {(streamDraft || chapter.beatsDraft) && (
+              <div ref={previewRef} className="beats-preview-box">
                 <div className="beats-preview-head">
+                  <strong>写入目标 · {chapter.title}</strong>
                   <span>
                     {streamMode === 'minimal_revise'
                       ? '最小改动修订稿（可直接修改）'
@@ -1444,14 +1486,8 @@ export function ChapterBeatsPanel({
                     <button
                       type="button"
                       className="btn-primary-sm"
-                      disabled={Boolean(busyTask)}
-                      onClick={() => {
-                        onApplyDraftToChapter(
-                          streamDraft,
-                          streamMode === 'continue_draft' ? 'append' : 'replace'
-                        );
-                        setStreamDraft('');
-                      }}
+                      disabled={Boolean(busyTask) || !streamDraft.trim()}
+                      onClick={() => void applyDraft(streamMode === 'continue_draft' ? 'append' : 'replace')}
                     >
                       <Check size={12} />
                       <span>
@@ -1462,11 +1498,8 @@ export function ChapterBeatsPanel({
                       <button
                         type="button"
                         className="btn-ghost-sm"
-                        disabled={Boolean(busyTask)}
-                        onClick={() => {
-                          onApplyDraftToChapter(streamDraft, 'append');
-                          setStreamDraft('');
-                        }}
+                        disabled={Boolean(busyTask) || !streamDraft.trim()}
+                        onClick={() => void applyDraft('append')}
                       >
                         追加到末尾
                       </button>
@@ -1479,7 +1512,8 @@ export function ChapterBeatsPanel({
                   maxHeight={340}
                   expandTitle="放大编辑生成的正文草稿"
                   value={streamDraft}
-                  onChange={(e) => setStreamDraft(e.target.value)}
+                  readOnly={Boolean(busyTask || fineJob?.streamPreview)}
+                  onChange={(e) => onEditDraft(e.target.value)}
                   spellCheck={false}
                 />
               </div>

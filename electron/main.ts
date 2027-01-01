@@ -50,7 +50,8 @@ if (isAutomationMode) {
 
 let mainWindow: BrowserWindow | null = null;
 let closeFlushPending = false;
-let closeFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let closeApproved = false;
+let flushReady = false;
 let storage: LocalStorageService;
 let aiConfig: AiConfigService;
 let promptStore: PromptStoreService;
@@ -184,19 +185,26 @@ function createMainWindow(): BrowserWindow {
 
   Menu.setApplicationMenu(null);
 
-  // 关闭前先请求渲染进程 flush 未保存修改（最多等待 1.5s）
+  // 仅在渲染进程确认写入成功后允许本次关闭。重复点击不能绕过保存。
   closeFlushPending = false;
+  closeApproved = false;
+  flushReady = false;
   win.on('close', (event) => {
-    if (isAutomationMode) return;
+    if (isAutomationMode || !flushReady || win.webContents.isCrashed()) return;
+    if (closeApproved) {
+      closeApproved = false;
+      return;
+    }
+    event.preventDefault();
     if (closeFlushPending) return;
     closeFlushPending = true;
-    event.preventDefault();
     win.webContents.send('app:request-flush');
-    if (closeFlushTimer) clearTimeout(closeFlushTimer);
-    closeFlushTimer = setTimeout(() => {
-      closeFlushTimer = null;
-      if (!win.isDestroyed()) win.close();
-    }, 1500);
+  });
+  win.webContents.on('did-start-navigation', (_event, _url, inPlace, mainFrame) => {
+    if (!mainFrame || inPlace) return;
+    flushReady = false;
+    closeFlushPending = false;
+    profileSnapshots.clear();
   });
 
   // 渲染进程 beforeunload 拦截（有运行中任务）时弹确认
@@ -623,7 +631,6 @@ function createMainWindow(): BrowserWindow {
           }
           if (!guidanceTabFound) throw Error('missing 创作指导 (1) tab');
           const guidanceRules = true;
-          await window.inkforge.deleteProject(created.id);
 
           // 模型配置快照固定验证
           const snap = await window.inkforge.createProfileSnapshot('prof-smoke');
@@ -640,10 +647,11 @@ function createMainWindow(): BrowserWindow {
           await runStream('smoke-stream-2', { profileSnapshotId: snap.snapshotId });
           await runStream('smoke-stream-3', { profileId: 'prof-smoke' });
           await window.inkforge.releaseProfileSnapshot(snap.snapshotId);
-          await runStream('smoke-stream-4', {
+          const rejected = await runStream('smoke-stream-4', {
             profileSnapshotId: snap.snapshotId,
             profileId: 'prof-smoke'
-          });
+          }).then(() => false, (err) => String(err).includes('快照已失效'));
+          if (!rejected) throw Error('expired profile snapshot should fail');
           await window.inkforge.saveAiSettings(savedAi);
           const profileSnapshotPinned = true;
 
@@ -688,6 +696,15 @@ function createMainWindow(): BrowserWindow {
           await new Promise(resolve => setTimeout(resolve, 100));
           await window.inkforge.saveAiSettings(savedAi);
 
+          // 工作台必须按记录 ID 打开未完成任务，不能自动触发模型请求。
+          const resumeIds = [];
+          for (const suffix of ['甲', '乙']) {
+            const id = crypto.randomUUID();
+            resumeIds.push(id);
+            await window.inkforge.research('save', { id, mode: '黄金三章', short: false,
+              date: new Date().toISOString(), complete: false, name: '断点测试' + suffix,
+              topics: [], books: [], source: chaptersText, chapterCount: 3, report: '', brief: '', parts: [] });
+          }
           // 工作台页面验证
           await clickLabel('工作台');
           await new Promise(resolve => setTimeout(resolve, 300));
@@ -704,6 +721,18 @@ function createMainWindow(): BrowserWindow {
           ) {
             throw Error('workbench missing startup select');
           }
+          const resumeRow = Array.from(document.querySelectorAll('.wb-task-item')).find(
+            row => row.textContent.includes('断点测试甲'));
+          if (!resumeRow) throw Error('missing incomplete study');
+          resumeRow.querySelector('button').click();
+          for (let n = 0; n < 40; n++) {
+            if (document.querySelector('.rs-history button[aria-pressed="true"]')) break;
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+          if (!document.querySelector('.rs-history button[aria-pressed="true"]')?.textContent.includes('断点测试甲') ||
+              !Array.from(document.querySelectorAll('.research button')).some(b => b.textContent.trim() === '继续分析') ||
+              document.querySelector('dialog[open]')) throw Error('workbench resume wrong study');
+          for (const id of resumeIds) await window.inkforge.research('delete', id);
           const workbench = true;
           await clickLabel('写作');
           await new Promise(resolve => setTimeout(resolve, 200));
@@ -774,47 +803,18 @@ function createMainWindow(): BrowserWindow {
           taskCenterBtn.click();
           await new Promise(resolve => setTimeout(resolve, 80));
 
-          // 第三批：编辑器增强（章节标签页 / 光标记忆 / 分屏）
+          // 第三批：编辑器增强（目录切章 / 光标记忆 / 分屏）
           const editorEnhance = await (async () => {
             const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-            const tabCountBefore = document.querySelectorAll('.editor-tab').length;
             const newChapterBtn = Array.from(document.querySelectorAll('button')).find((b) => {
               const label = b.getAttribute('aria-label') || '';
               return label.startsWith('新建章节') || label.startsWith('新建文章');
             });
             if (!newChapterBtn) throw Error('missing new chapter button');
             newChapterBtn.click();
-            let openedTabs = 0;
-            for (let n = 0; n < 40; n++) {
-              openedTabs = document.querySelectorAll('.editor-tab').length;
-              if (openedTabs >= 2) break;
-              await sleep(50);
-            }
-            if (openedTabs < 2)
-              throw Error('editor tabs not opened: before=' + tabCountBefore + ' after=' + openedTabs);
-            const activeTabEl = document.querySelector('.editor-tab.active');
-            const titleInput = document.querySelector('.editor-title-input');
-            const newTitle = titleInput ? String(titleInput.value || '').trim() : '';
-            if (
-              !activeTabEl ||
-              !newTitle ||
-              !(activeTabEl.textContent || '').includes(newTitle.slice(0, 3))
-            ) {
-              throw Error(
-                'active tab title mismatch: ' +
-                  (activeTabEl ? activeTabEl.textContent : 'none') +
-                  ' vs ' +
-                  newTitle
-              );
-            }
-            const closeBtn = document.querySelector('.editor-tab:not(.active) .editor-tab-close');
-            if (!closeBtn) throw Error('missing non-active tab close button');
-            const beforeClose = document.querySelectorAll('.editor-tab').length;
-            closeBtn.click();
-            await sleep(100);
-            const afterClose = document.querySelectorAll('.editor-tab').length;
-            if (afterClose !== beforeClose - 1)
-              throw Error('tab close count mismatch: ' + beforeClose + ' -> ' + afterClose);
+            for (let n = 0; n < 40 && document.querySelectorAll('.sidebar-left .doc-item').length < 2; n++) await sleep(50);
+            if (document.querySelector('.editor-tab') || !document.querySelector('.editor-title-input'))
+              throw Error('unexpected editor chapter navigation');
 
             // 光标记忆：切到另一章再切回，恢复 selectionStart === 5
             const docItems = Array.from(document.querySelectorAll('.sidebar-left .doc-item'));
@@ -1328,6 +1328,7 @@ function createMainWindow(): BrowserWindow {
           await window.inkforge.setWindowTheme('dark');
           await window.inkforge.writeDiagnosticLog('info', 'smoke', 'smoke log verification');
           const logsAfter = await window.inkforge.getDiagnosticLogs(20);
+          await window.inkforge.deleteProject(created.id);
 
           return {
             hasRoot: Boolean(document.getElementById('root')?.children.length),
@@ -1361,7 +1362,7 @@ function createMainWindow(): BrowserWindow {
           };
         })()`);
 
-        const expectedSnapshotModels = ['mock-deepseek-v3', 'mock-deepseek-r1', 'mock-deepseek-r1'];
+        const expectedSnapshotModels = ['mock-deepseek-v3', 'mock-deepseek-r1'];
         let snapshotModelsOk = false;
         for (
           let i = 0;
@@ -1505,10 +1506,6 @@ function createMainWindow(): BrowserWindow {
   });
 
   win.on('closed', () => {
-    if (closeFlushTimer) {
-      clearTimeout(closeFlushTimer);
-      closeFlushTimer = null;
-    }
     stopCollection();
     closeReading();
     mainWindow = null;
@@ -1548,13 +1545,15 @@ function registerIpcHandlers(): void {
     }
     throw Error('Invalid research request');
   });
-  ipcMain.handle('app:flushed', (event) => {
-    if (!mainWindow || event.sender !== mainWindow.webContents) return;
-    if (closeFlushTimer) {
-      clearTimeout(closeFlushTimer);
-      closeFlushTimer = null;
-    }
-    if (!mainWindow.isDestroyed()) mainWindow.close();
+  ipcMain.on('app:flush-ready', (event) => {
+    if (event.sender === mainWindow?.webContents) flushReady = true;
+  });
+  ipcMain.handle('app:flushed', (event, saved: boolean) => {
+    if (!mainWindow || event.sender !== mainWindow.webContents || !closeFlushPending) return;
+    closeFlushPending = false;
+    if (saved !== true || mainWindow.isDestroyed()) return;
+    closeApproved = true;
+    mainWindow.close();
   });
   ipcMain.handle('app:getInfo', () => {
     return {
@@ -1737,15 +1736,17 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle('ai:startStream', (event, input: StreamRequestInput) => {
-    const profile =
-      (input.profileSnapshotId ? profileSnapshots.get(input.profileSnapshotId) : null) ||
-      aiConfig.resolveProfile(input.profileId);
+    const profile = input.profileSnapshotId
+      ? profileSnapshots.get(input.profileSnapshotId)
+      : aiConfig.resolveProfile(input.profileId);
     const sender = event.sender;
 
     if (!profile) {
       sender.send('ai:streamError', {
         requestId: input.requestId,
-        error: '尚未配置任何 AI 模型，请先点击顶部「模型配置」添加接口。',
+        error: input.profileSnapshotId
+          ? '任务模型快照已失效，请确认模型后重新启动任务。'
+          : '尚未配置任何 AI 模型，请先点击顶部「模型配置」添加接口。',
       });
       return { started: false };
     }

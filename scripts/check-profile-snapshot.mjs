@@ -59,13 +59,14 @@ assert(again !== null && again.name === '测试模型 1' && again.apiKey === dum
 store.release(created.snapshotId);
 assert(store.get(created.snapshotId) === null, 'release 后 get 应返回 null');
 
-// (3) 连续 create 65 条后第一条被淘汰，最后一条仍在
-const ids = [];
-for (let i = 0; i < 65; i++) {
-  ids.push(store.create(makeProfile(String(i))).snapshotId);
-}
-assert(store.get(ids[0]) === null, '第 65 条创建后最早一条应被淘汰');
-assert(store.get(ids[64]) !== null, '最后一条应仍在存储中');
+// (3) 达到上限后保留所有运行中的快照，释放后可继续申请
+const ids = Array.from({ length: 64 }, (_, i) => store.create(makeProfile(String(i))).snapshotId);
+let rejected = false;
+try { store.create(makeProfile('overflow')); }
+catch (err) { rejected = String(err).includes('上限'); }
+assert(rejected && ids.every(id => store.get(id)), '容量不足时不得淘汰运行中的快照');
+store.release(ids[0]);
+assert(store.get(store.create(makeProfile('new')).snapshotId), '释放后应恢复可用容量');
 
 // (4) create 返回对象不含 apiKey
 assert(!('apiKey' in created), 'create 返回对象不应包含 apiKey 字段');
@@ -78,4 +79,6 @@ assert(
   'create 返回对象序列化后不应包含 apiKey 值'
 );
 
+store.clear();
+assert(store.get(ids[1]) === null, '页面重新加载后清理快照');
 console.log('ok');

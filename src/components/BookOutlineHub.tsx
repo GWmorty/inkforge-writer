@@ -1,4 +1,4 @@
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useMemo, useEffect, useState, useSyncExternalStore } from 'react';
 import {
   ArrowRight,
   BookMarked,
@@ -52,6 +52,7 @@ import { ModalDialog } from './ModalDialog';
 import { PlotFlowView } from './PlotFlowView';
 
 interface BookOutlineHubProps {
+  jobRequest?: Pick<import('../utils/backgroundJobs').BackgroundJobState, 'kind'> | null;
   project: ProjectData;
   activeChapterId?: string;
   aiSettings: AiSettings;
@@ -79,6 +80,7 @@ interface BookOutlineHubProps {
 const LARGE_TEXT_THRESHOLD = 6000;
 
 export function BookOutlineHub({
+  jobRequest,
   project,
   activeChapterId,
   aiSettings,
@@ -102,6 +104,11 @@ export function BookOutlineHub({
   const [subView, setSubView] = useState<'outline' | 'brief' | 'source' | 'flow' | 'guidance'>(
     project.outline.length > 0 ? 'outline' : project.storyBrief ? 'brief' : 'source'
   );
+  useEffect(() => {
+    if (jobRequest?.kind === 'story_arcs') setSubView('flow');
+    if (jobRequest?.kind === 'full_analyze') setSubView('brief');
+    if (jobRequest?.kind === 'outline_plan') setSubView('outline');
+  }, [jobRequest]);
   const [selectedRefId, setSelectedRefId] = useState<string | null>(
     project.references[0]?.id ?? null
   );
@@ -186,8 +193,10 @@ export function BookOutlineHub({
     setAddingManual(false);
   };
 
+  const [parallelRead, setParallelRead] = useState(false);
   const handleFullBookAnalyze = (sourceMode: 'ref' | 'all_chapters') => {
     void startFullAnalyzeJob({
+      concurrency: parallelRead ? 2 : 1,
       project,
       sourceMode,
       activeRefId: activeRef?.id,
@@ -731,6 +740,12 @@ export function BookOutlineHub({
               </button>
             </div>
 
+            <label className="book-read-options">
+              <input type="checkbox" disabled={analyzing} checked={parallelRead}
+                onChange={e => setParallelRead(e.target.checked)} />
+              双路并行拆读（限流后转单路）
+            </label>
+            <small className="book-read-note">长文最多取 16 段，保留开头和结尾并抽样中段。并行会同时发送两段，请确认接口支持。</small>
             {addingManual && (
               <form className="ref-add-form" onSubmit={handleSaveManualRef}>
                 <input
@@ -769,7 +784,7 @@ export function BookOutlineHub({
                 <BookMarked size={22} />
                 <p>投喂你想续写的原著或前文</p>
                 <span>
-                  支持导入几十章长文本，点击「一键全书拆读」即可自动生成故事简报、事件脉络、全量人物、关系网、伏笔与后续大纲（切页或切书都会继续后台运行）。
+                  支持导入几十章长文本，点击「一键全书拆读」即可自动生成故事简报、事件脉络、全量人物、关系网、伏笔（切页或切书都会继续后台运行）。
                 </span>
                 {project.chapters.some((c) => c.content.trim().length > 40) && (
                   <button
@@ -842,7 +857,7 @@ export function BookOutlineHub({
                         className="btn-primary-sm"
                         disabled={analyzing}
                         onClick={() => handleFullBookAnalyze('ref')}
-                        title="自动分块通读整篇原文，提取简报、事件脉络、全量人物、关系网与伏笔（支持切页/切书后台运行）"
+                        title="自动分段分析长文，提取简报、事件脉络、全量人物、关系网与伏笔（支持切页/切书后台运行）"
                       >
                         <Sparkles size={13} />
                         <span>一键全书拆读（简报+脉络+设定+伏笔）</span>

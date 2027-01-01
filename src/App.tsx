@@ -1,3 +1,4 @@
+import { ModalDialog } from './components/ModalDialog';
 import {
   useCallback,
   useEffect,
@@ -23,7 +24,6 @@ import { AutoResizeTextarea } from './components/AutoResizeTextarea';
 import { CommandPalette } from './components/CommandPalette';
 import { SelectionToolbar, type SelectionToolbarAction } from './components/SelectionToolbar';
 import { EditorStatusBar } from './components/EditorStatusBar';
-import { EditorTabs } from './components/EditorTabs';
 import { BookOutlineHub } from './components/BookOutlineHub';
 import {
   ChapterBeatsPanel,
@@ -90,7 +90,6 @@ import {
 import { ResearchPage } from './components/Research/ResearchPage';
 import { WorkbenchPage } from './components/Workbench/WorkbenchPage';
 
-const MAX_OPEN_TABS = 12;
 
 export default function App() {
   const [theme, setTheme] = useState<ThemeMode>(() =>
@@ -197,8 +196,6 @@ export default function App() {
   const lastEditorPosRef = useRef<{ projectId: string; chapterId: string } | null>(null);
   const editorCursorRef = useRef(0);
   const editorScrollRef = useRef({ scrollTop: 0, paneScrollTop: 0 });
-  const [openTabs, setOpenTabs] = useState<string[]>([]);
-  const openTabsRef = useRef<string[]>([]);
   const [splitChapterId, setSplitChapterId] = useState<string | null>(null);
   const [todayWords, setTodayWords] = useState(0);
   const [editingVolumeId, setEditingVolumeId] = useState<string | null>(null);
@@ -286,8 +283,8 @@ export default function App() {
   }, [fontSize, fontStyle, wordGoal]);
 
   const {
-    projects, setProjects, project, setProject, saveState, saveError, lastSavedAt, setLastSavedAt,
-    latestProjectRef, persistProjectNow, scheduleAutoSave, flushPendingSave, mutateProject,
+    projects, setProjects, project, setProject, saveState, saveError, lastSavedAt, saveDialogOpen, setSaveDialogOpen,
+    latestProjectRef, saveNewProject, scheduleAutoSave, flushPendingSave, flushForClose, mutateProject,
     applyBackgroundProjectPatch, selectProject: selectProjectBase,
     createProject: handleCreateProject, promoteQuickPlayBook: handlePromoteQuickPlayBook,
     deleteProject: handleDeleteProject, bootstrapProjects,
@@ -301,11 +298,11 @@ export default function App() {
   // 关闭窗口前由主进程请求 flush 未保存修改
   useEffect(() => {
     return window.inkforge?.onRequestFlush(() => {
-      void flushPendingSave().finally(() => {
-        void window.inkforge?.notifyFlushed();
+      void flushForClose().then((saved) => {
+        void window.inkforge?.notifyFlushed(saved);
       });
     });
-  }, [flushPendingSave]);
+  }, [flushForClose]);
 
   // 有后台任务运行时拦截关闭，交给主进程弹确认
   useEffect(() => {
@@ -400,11 +397,11 @@ export default function App() {
 
   const handleShortcutSave = useCallback(() => {
     if (latestProjectRef.current) {
-      void persistProjectNow(latestProjectRef.current).then(() => {
-        showToast('已保存到本地');
+      void flushPendingSave().then((saved) => {
+        if (saved) showToast('已保存到本地');
       });
     }
-  }, [persistProjectNow, showToast]);
+  }, [flushPendingSave, showToast]);
 
   const handleShortcutToggleFocus = useCallback(() => {
     setShowLeft((prevLeft) => {
@@ -507,103 +504,16 @@ export default function App() {
     };
   }, [lastSavedAt]);
 
-  const persistOpenTabs = useCallback((projectId: string, tabs: string[]) => {
-    try {
-      localStorage.setItem(`inkforge.editorTabs.${projectId}`, JSON.stringify(tabs));
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
-
-  // 切换作品时按作品加载已打开章节标签页
-  useEffect(() => {
-    if (!project) {
-      openTabsRef.current = [];
-      setOpenTabs([]);
-      return;
-    }
-    const stored = readLocalPref<unknown>(`inkforge.editorTabs.${project.id}`, []);
-    const chapterIds = new Set(project.chapters.map((c) => c.id));
-    const valid = Array.isArray(stored)
-      ? (stored as unknown[]).filter(
-          (id): id is string => typeof id === 'string' && chapterIds.has(id)
-        )
-      : [];
-    openTabsRef.current = valid;
-    setOpenTabs(valid);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project?.id]);
-
-  // 当前活动章一定在 openTabs 中
-  useEffect(() => {
-    if (!project || !activeChapter) return;
-    if (openTabsRef.current.includes(activeChapter.id)) return;
-    const next = [...openTabsRef.current, activeChapter.id];
-    const capped =
-      next.length > MAX_OPEN_TABS ? next.slice(next.length - MAX_OPEN_TABS) : next;
-    openTabsRef.current = capped;
-    setOpenTabs(capped);
-    persistOpenTabs(project.id, capped);
-  }, [project, activeChapter, persistOpenTabs]);
-
-  const ensureTabOpen = useCallback(
-    (chapterId: string) => {
-      if (!project) return;
-      if (openTabsRef.current.includes(chapterId)) return;
-      if (!project.chapters.some((c) => c.id === chapterId)) return;
-      const next = [...openTabsRef.current, chapterId];
-      if (next.length > MAX_OPEN_TABS) {
-        const oldestIdx = next.findIndex((id) => id !== chapterId);
-        if (oldestIdx >= 0) next.splice(oldestIdx, 1);
-      }
-      openTabsRef.current = next;
-      setOpenTabs(next);
-      persistOpenTabs(project.id, next);
-    },
-    [project, persistOpenTabs]
-  );
-
   const handleOpenChapter = useCallback(
     (chapterId: string) => {
       if (!project) return;
       if (!project.chapters.some((c) => c.id === chapterId)) return;
-      ensureTabOpen(chapterId);
       if (activeChapter?.id !== chapterId) {
         mutateProject((prev) => ({ ...prev, activeChapterId: chapterId }));
       }
     },
-    [project, activeChapter?.id, ensureTabOpen, mutateProject]
+    [project, activeChapter?.id, mutateProject]
   );
-
-  const handleCloseTab = useCallback(
-    (chapterId: string) => {
-      if (!project) return;
-      const prev = openTabsRef.current;
-      if (prev.length <= 1) return;
-      const idx = prev.indexOf(chapterId);
-      if (idx < 0) return;
-      const next = prev.filter((id) => id !== chapterId);
-      openTabsRef.current = next;
-      setOpenTabs(next);
-      persistOpenTabs(project.id, next);
-      if (activeChapter?.id === chapterId) {
-        const fallback = next[Math.min(idx, next.length - 1)] ?? next[0];
-        if (fallback) {
-          mutateProject((p) => ({ ...p, activeChapterId: fallback }));
-        }
-      }
-    },
-    [project, activeChapter?.id, persistOpenTabs, mutateProject]
-  );
-
-  const openTabItems = useMemo(() => {
-    if (!project) return [];
-    const chapterMap = new Map(project.chapters.map((c) => [c.id, c]));
-    return openTabs
-      .map((id) => chapterMap.get(id))
-      .filter((c): c is Chapter => Boolean(c))
-      .map((c) => ({ id: c.id, title: c.title }));
-  }, [openTabs, project]);
 
   const saveCurrentEditorPosition = useCallback(() => {
     if (!project || !activeChapter) return;
@@ -617,7 +527,7 @@ export default function App() {
   const handleSelectProject = useCallback(
     async (id: string) => {
       saveCurrentEditorPosition();
-      await selectProjectBase(id);
+      return selectProjectBase(id);
     },
     [saveCurrentEditorPosition, selectProjectBase]
   );
@@ -834,12 +744,6 @@ export default function App() {
     );
 
     if (project) {
-      if (openTabsRef.current.includes(chapterId)) {
-        const nextTabs = openTabsRef.current.filter((id) => id !== chapterId);
-        openTabsRef.current = nextTabs;
-        setOpenTabs(nextTabs);
-        persistOpenTabs(project.id, nextTabs);
-      }
       if (splitChapterId === chapterId) {
         setSplitChapterId(null);
       }
@@ -937,7 +841,7 @@ export default function App() {
     if (!window.inkforge) return;
     const imported = await window.inkforge.importTextFile();
     if (!imported) return;
-    await flushPendingSave();
+    if (!(await flushPendingSave())) return;
     const base = await window.inkforge.createProject({
       title: imported.title || imported.fileName,
       kind: 'novel',
@@ -972,11 +876,7 @@ export default function App() {
       chapters,
       activeChapterId: chapters[0]?.id ?? base.activeChapterId,
     };
-    await persistProjectNow(populated);
-    const list = await window.inkforge.listProjects();
-    setProjects(list);
-    setProject(populated);
-    latestProjectRef.current = populated;
+    if (!(await saveNewProject(populated, 'create'))) return;
     setAppView('editor');
     showToast(`已导入 ${chapters.length} 章`);
   };
@@ -1491,7 +1391,7 @@ export default function App() {
     openBeatsAfterCreate: boolean
   ) => {
     if (!window.inkforge) return;
-    await flushPendingSave();
+    if (!(await flushPendingSave())) throw new Error('当前作品尚未保存，建书草稿已保留。');
     const chosenTitle =
       draft.titleOptions.find((t) => t.id === draft.selectedTitleId)?.name ||
       draft.titleOptions[0]?.name ||
@@ -1502,11 +1402,8 @@ export default function App() {
       description: draft.intro.trim(),
     });
     const populated = buildProjectFromWizardDraft(created, draft);
+    if (!(await saveNewProject(populated, 'create'))) throw new Error('未能打开新书，建书草稿已保留。');
     if (researchSeed) setAppView('editor');
-    await persistProjectNow(populated);
-    setProject(populated);
-    latestProjectRef.current = populated;
-    setLastSavedAt(populated.updatedAt);
     setShowRight(true);
     setRightTab(openBeatsAfterCreate ? 'beats' : 'ai');
     showToast(`新书《${populated.title}》建书完成，已自动挂载第 1 章简报与拍子`);
@@ -1616,22 +1513,34 @@ export default function App() {
     showToast(`已批量新增 ${candidates.length} 章章纲并加入左侧目录`);
   };
 
-  const handleApplyBeatsDraftToChapter = (
-    content: string,
-    mode: 'replace' | 'append'
+  const handleApplyBeatsDraftToChapter = async (
+    chapterId: string, content: string, mode: 'replace' | 'append'
   ) => {
-    if (!activeChapter) return;
-    setLastAiUndo({ chapterId: activeChapter.id, prevContent: activeChapter.content });
-    if (mode === 'append') {
-      const sep = activeChapter.content.trim().length > 0 ? '\n\n' : '';
-      handleUpdateActiveChapter({
-        content: `${activeChapter.content}${sep}${content.trim()}`,
-      });
-      showToast('已将续写内容追加到本章末尾（可一键撤回）');
-    } else {
-      handleUpdateActiveChapter({ content: content.trim() });
-      showToast('已将新稿写入当前章节（写入前已自动存快照，亦可一键撤回）');
+    const target = latestProjectRef.current;
+    const original = target?.chapters.find(c => c.id === chapterId);
+    if (!window.inkforge || !target || !original || target.id !== project?.id || !content.trim())
+      throw Error('请返回目标作品与章节后重试。');
+    if (!(await flushPendingSave())) throw Error('请先保存当前修改。');
+    await window.inkforge.createSnapshot({
+      projectId: target.id, chapterId, title: original.title, note: '精细拆写写入前',
+      content: original.content,
+    });
+    const next = mode === 'append' && original.content.trim()
+      ? original.content + '\n\n' + content.trim() : content.trim();
+    const current = latestProjectRef.current;
+    if (current?.id !== target.id || current.activeChapterId !== chapterId ||
+        current.chapters.find(c => c.id === chapterId) !== original)
+      throw Error('章节或内容已经变化，请检查后再写入。');
+    const updated = { ...original, content: next, updatedAt: new Date().toISOString(), beatsDraft: undefined };
+    mutateProject(prev => ({ ...prev, chapters: prev.chapters.map(c => c.id === chapterId ? updated : c) }));
+    if (!(await flushPendingSave())) {
+      if (latestProjectRef.current?.id === target.id) mutateProject(prev => ({
+        ...prev, chapters: prev.chapters.map(c => c === updated ? original : c)
+      }));
+      throw Error('保存失败，已保留草稿。');
     }
+    setLastAiUndo({ chapterId, prevContent: original.content });
+    showToast('已写入并保存「' + original.title + '」，可一键撤回');
   };
 
   const handleOpenBeatInBeats = (beat: OutlineBeat) => {
@@ -1770,7 +1679,6 @@ export default function App() {
       if (typeof matchIndex === 'number') {
         pendingChapterRevealRef.current = { chapterId, matchIndex };
       }
-      ensureTabOpen(chapterId);
       mutateProject((prev) => ({
         ...prev,
         activeChapterId: chapterId,
@@ -1813,7 +1721,7 @@ export default function App() {
       setAppView('editor');
       return;
     }
-    void handleSelectProject(id).then(() => setAppView('editor'));
+    void handleSelectProject(id).then((ok) => { if (ok) setAppView('editor'); });
   };
 
   const handleOpenWorldHubFromSearch = () => {
@@ -1987,7 +1895,19 @@ export default function App() {
 
   const goalPercent = Math.min(100, Math.round((activeWordStats.total / wordGoal) * 100));
 
-  const handleBgJobNavigate = (job: BackgroundJobState) => {
+  const [studyRequest, setStudyRequest] = useState<{ id: string } | null>(null);
+  const [jobRequest, setJobRequest] = useState<BackgroundJobState | null>(null);
+  const handleResumeStudy = (id: string) => {
+    setStudyRequest({ id });
+    setAppView('research');
+  };
+
+  const handleBgJobNavigate = async (job: BackgroundJobState) => {
+    if (job.kind === 'library') {
+      setStudyRequest({ id: 'local-library' });
+      setAppView('research');
+      return;
+    }
     if (job.kind === 'research') {
       setAppView('research');
       return;
@@ -1996,9 +1916,24 @@ export default function App() {
       setAppView('quick_play');
       return;
     }
+    if (job.projectId && !(await handleSelectProject(job.projectId))) return;
+    setAppView('editor');
     setShowRight(true);
-    if (job.projectId && job.projectId !== project?.id) {
-      void handleSelectProject(job.projectId);
+    setJobRequest({ ...job });
+    if (job.kind === 'fine_write') {
+      const id = job.chapterId;
+      if (!id || !latestProjectRef.current?.chapters.some(c => c.id === id)) {
+        showToast('目标章节已移除，请检查回收站');
+        return;
+      }
+      mutateProject(prev => ({ ...prev, activeChapterId: id }));
+      setRightTab('beats');
+      return;
+    }
+    if (job.kind === 'outline_plan' && latestProjectRef.current?.kind !== 'article') {
+      setRightTab('beats');
+      setOutlineTabRequestNonce((n) => n + 1);
+      return;
     }
     setRightTab(
       job.kind === 'relations' || job.kind === 'state_timeline'
@@ -2012,7 +1947,7 @@ export default function App() {
       projects.find((p) => p.id === targetId)?.kind ?? project?.kind ?? 'novel';
     void (async () => {
       if (project?.id !== targetId) {
-        await handleSelectProject(targetId);
+        if (!(await handleSelectProject(targetId))) return;
       }
       setAppView('editor');
       setShowRight(true);
@@ -2028,13 +1963,44 @@ export default function App() {
   };
 
   const handleOpenProjectFromWorkbench = (id: string) => {
-    void handleSelectProject(id).then(() => setAppView('editor'));
+    void handleSelectProject(id).then((ok) => { if (ok) setAppView('editor'); });
   };
 
   const handleOpenWizardFromWorkbench = (resume: boolean) => {
     setWizardResumeDraft(resume);
     setWizardOpen(true);
   };
+
+  const [recoveryMessage, setRecoveryMessage] = useState('');
+  const exportRecoveryCopy = async () => {
+    const draft = latestProjectRef.current;
+    if (!draft || !window.inkforge) return;
+    try {
+      const result = await window.inkforge.exportFile({
+        defaultFileName: draft.title + '-正文备份',
+        format: 'txt',
+        content: getOrderedChapters(draft).map((ch) => ch.title + '\n' + ch.content).join('\n\n'),
+      });
+      if (!result.canceled) setRecoveryMessage('已导出正文副本，作品仍需重新保存。');
+    } catch (err) {
+      setRecoveryMessage('导出失败：' + String(err));
+    }
+  };
+  const saveDialog = (
+    <ModalDialog open={saveDialogOpen} title="作品未能保存" width="sm"
+      onClose={() => { setSaveDialogOpen(false); setRecoveryMessage(''); }}
+      footer={<>
+        <button className="btn-secondary" onClick={() => setSaveDialogOpen(false)}>返回编辑</button>
+        <button className="btn-secondary" onClick={() => void exportRecoveryCopy()}>导出正文副本</button>
+        <button className="btn-primary" disabled={saveState === 'saving'} onClick={handleShortcutSave}>
+          {saveState === 'saving' ? '正在保存…' : '重新保存'}
+        </button>
+      </>}>
+      <p>《{project?.title}》的修改仍保留在编辑器中。请检查磁盘空间和写入权限后重试。</p>
+      <p style={{ overflowWrap: 'anywhere' }}>{saveError}</p>
+      {recoveryMessage && <p role="status">{recoveryMessage}</p>}
+    </ModalDialog>
+  );
 
   const hasAiKey = aiSettings.profiles.some((p) => !profileNeedsKey(p));
 
@@ -2099,9 +2065,9 @@ export default function App() {
           onOpenAllProjects={() => setProjectDialogOpen(true)}
           onOpenSettings={(tab) => openSettingsCenter(tab)}
           onViewJob={handleBgJobNavigate}
-          onResumeStudy={() => setAppView('research')}
+          onResumeStudy={handleResumeStudy}
         />
-        <ResearchPage visible={appView === 'research'} settings={aiSettings}
+        <ResearchPage studyRequest={studyRequest} onStudyHandled={setStudyRequest} visible={appView === 'research'} settings={aiSettings}
           projects={projects}
           currentProjectId={null}
           currentChapterId={null}
@@ -2141,6 +2107,7 @@ export default function App() {
           incomingSeed={quickPlaySeed}
           onSeedConsumed={() => setQuickPlaySeed(null)}
         />
+        {saveDialog}
         <AppDialogs
           projectDialog={{
             open: projectDialogOpen,
@@ -2402,7 +2369,7 @@ export default function App() {
         onOpenSnapshot={() => setSnapshotDialogOpen(true)}
       />
 
-      <ResearchPage visible={appView === 'research'} settings={aiSettings}
+      <ResearchPage studyRequest={studyRequest} onStudyHandled={setStudyRequest} visible={appView === 'research'} settings={aiSettings}
         projects={projects}
         currentProjectId={project.id}
         currentChapterId={activeChapter?.id ?? null}
@@ -2463,7 +2430,7 @@ export default function App() {
         onOpenAllProjects={() => setProjectDialogOpen(true)}
         onOpenSettings={(tab) => openSettingsCenter(tab)}
         onViewJob={handleBgJobNavigate}
-        onResumeStudy={() => setAppView('research')}
+        onResumeStudy={handleResumeStudy}
       />
 
       <div
@@ -2771,7 +2738,7 @@ export default function App() {
             };
           }}
         >
-          <div className="editor-topline">
+          {(!showLeft || !showRight) && <div className="editor-topline">
             <span className="editor-topline-slot">
               {!showLeft && (
                 <button
@@ -2785,14 +2752,6 @@ export default function App() {
                 </button>
               )}
             </span>
-            {activeChapter && (
-              <EditorTabs
-                tabs={openTabItems}
-                activeId={activeChapter.id}
-                onSelect={handleOpenChapter}
-                onClose={handleCloseTab}
-              />
-            )}
             <span className="editor-topline-slot">
               {!showRight && (
                 <button
@@ -2806,7 +2765,7 @@ export default function App() {
                 </button>
               )}
             </span>
-          </div>
+          </div>}
           {activeChapter && splitOpen ? (
             <div className="editor-split">
               <div className="editor-split-left">
@@ -2886,7 +2845,7 @@ export default function App() {
                 <ListChecks size={13} />
                 <span>章节规划</span>
                 {runningBgJobs.some(
-                  (j) => j.projectId === project.id && j.kind === 'outline_plan'
+                  (j) => j.projectId === project.id && (j.kind === 'outline_plan' || j.kind === 'fine_write')
                 ) ? (
                   <span className="busy-pulse-dot" title="后台规划大纲中" />
                 ) : (
@@ -2992,6 +2951,9 @@ export default function App() {
                   onAppendBatchChapters={handleAppendBatchChapters}
                   onOpenBeatInBeats={handleOpenBeatInBeats}
                   onWriteFromBeat={handleWriteFromBeat}
+                  chapterRequest={jobRequest?.kind === 'fine_write' && jobRequest.projectId === project.id ? jobRequest : null}
+                  onEditDraft={content => mutateProject(prev => ({ ...prev, chapters: prev.chapters.map(c =>
+                    c.id === activeChapter?.id && c.beatsDraft ? { ...c, beatsDraft: { ...c.beatsDraft, content } } : c) }))}
                   onApplyDraftToChapter={handleApplyBeatsDraftToChapter}
                   onOpenStoryBible={(t) => {
                     setStoryBibleTab(t ?? 'profile');
@@ -3006,6 +2968,7 @@ export default function App() {
               className={`tab-keepalive-pane ${rightTab === 'outline_hub' ? 'is-visible' : ''}`}
             >
               <BookOutlineHub
+                jobRequest={jobRequest?.projectId === project.id ? jobRequest : null}
                 key={project.id}
                 project={project}
                 activeChapterId={activeChapter?.id}
@@ -3041,6 +3004,7 @@ export default function App() {
                 className={`tab-keepalive-pane ${rightTab === 'world_hub' ? 'is-visible' : ''}`}
               >
                 <WorldMemoryHub
+                  jobRequest={jobRequest?.projectId === project.id ? jobRequest : null}
                   key={project.id}
                   project={project}
                   activeChapter={activeChapter}
@@ -3076,6 +3040,7 @@ export default function App() {
         onCycleWordGoal={cycleWordGoal}
         appInfo={appInfo}
         saveError={saveError}
+        onRetrySave={handleShortcutSave}
         todayWords={todayWords}
         showLeft={showLeft}
         onToggleLeft={() => setShowLeft((v) => !v)}
@@ -3085,6 +3050,7 @@ export default function App() {
         onToggleFocus={toggleFocusMode}
       />
 
+      {saveDialog}
       <AppDialogs
         projectDialog={{
           open: projectDialogOpen,

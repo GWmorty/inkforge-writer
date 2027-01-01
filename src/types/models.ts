@@ -4,6 +4,7 @@ import type { DeslopMode } from './ai';
 export type ProjectKind = 'novel' | 'fanfic' | 'article';
 
 export interface Chapter {
+  beatsDraft?: { content: string; mode: 'from_scratch' | 'continue_draft' | 'rewrite' | 'minimal_revise' };
   id: string;
   volumeId: string;
   title: string;

@@ -32,8 +32,8 @@ interface ProjectDialogProps {
   activeProjectId: string | null;
   wizardDraftInfo?: WizardDraftBannerInfo | null;
   onClose: () => void;
-  onSelectProject: (id: string) => void;
-  onCreateProject: (input: CreateProjectInput) => Promise<void>;
+  onSelectProject: (id: string) => Promise<boolean>;
+  onCreateProject: (input: CreateProjectInput) => Promise<boolean>;
   onDeleteProject: (id: string) => Promise<void>;
   onOpenWizard: (resumeDraft: boolean) => void;
   onDiscardWizardDraft: () => void;
@@ -92,11 +92,12 @@ export function ProjectDialog({
     if (!title.trim() || submitting) return;
     setSubmitting(true);
     try {
-      await onCreateProject({
+      const created = await onCreateProject({
         title: title.trim(),
         kind,
         description: description.trim(),
       });
+      if (!created) return;
       setTitle('');
       setDescription('');
       setTab('list');
@@ -177,16 +178,14 @@ export function ProjectDialog({
                 <div
                   className="project-card-main"
                   onClick={() => {
-                    onSelectProject(proj.id);
-                    onClose();
+                    void onSelectProject(proj.id).then((ok) => { if (ok) onClose(); });
                   }}
                   role="button"
                   tabIndex={0}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      onSelectProject(proj.id);
-                      onClose();
+                      void onSelectProject(proj.id).then((ok) => { if (ok) onClose(); });
                     }
                   }}
                 >

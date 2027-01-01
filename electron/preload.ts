@@ -119,10 +119,11 @@ contextBridge.exposeInMainWorld('inkforge', {
     return () => ipcRenderer.removeListener('ai:streamError', listener);
   },
 
-  notifyFlushed: (): Promise<void> => ipcRenderer.invoke('app:flushed'),
+  notifyFlushed: (saved: boolean): Promise<void> => ipcRenderer.invoke('app:flushed', saved),
   onRequestFlush: (handler: () => void): (() => void) => {
     const listener = () => handler();
     ipcRenderer.on('app:request-flush', listener);
+    ipcRenderer.send('app:flush-ready');
     return () => ipcRenderer.removeListener('app:request-flush', listener);
   },
 

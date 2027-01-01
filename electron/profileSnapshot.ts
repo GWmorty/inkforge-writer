@@ -18,20 +18,21 @@ export class ProfileSnapshotStore {
   private map = new Map<string, ModelProfile>();
 
   create(profile: ModelProfile): { snapshotId: string; profileName: string; model: string } {
+    if (this.map.size >= MAX_SNAPSHOTS) {
+      throw new Error('运行中的模型任务已达上限，请等待任务完成后重试。');
+    }
     const snapshotId = `snap-${randomUUID()}`;
     this.map.set(snapshotId, cloneProfile(profile));
-    // 超过上限时按创建顺序淘汰最早的一条（FIFO）
-    while (this.map.size > MAX_SNAPSHOTS) {
-      const oldest = this.map.keys().next().value;
-      if (oldest === undefined) break;
-      this.map.delete(oldest);
-    }
     return { snapshotId, profileName: profile.name, model: profile.model };
   }
 
   get(snapshotId: string): ModelProfile | null {
     const stored = this.map.get(snapshotId);
     return stored ? cloneProfile(stored) : null;
+  }
+
+  clear(): void {
+    this.map.clear();
   }
 
   release(snapshotId: string): void {

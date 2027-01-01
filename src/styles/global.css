@@ -707,69 +707,6 @@ body,
   color: var(--text-muted);
 }
 
-.editor-tabs {
-  width: 100%;
-  max-width: 780px;
-  margin-bottom: 10px;
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  overflow-x: auto;
-  flex-shrink: 0;
-}
-
-.editor-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  max-width: 180px;
-  padding: 4px 8px 4px 10px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 6px;
-  background-color: transparent;
-  color: var(--text-secondary);
-  font-family: var(--font-sans);
-  font-size: 12px;
-  line-height: 1.4;
-  cursor: pointer;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.editor-tab:hover {
-  background-color: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.editor-tab.active {
-  background-color: var(--bg-active);
-  border-color: var(--accent);
-  color: var(--text-primary);
-}
-
-.editor-tab-title {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.editor-tab-close {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  border-radius: 4px;
-  color: var(--text-muted);
-  font-size: 13px;
-  line-height: 1;
-  flex-shrink: 0;
-}
-
-.editor-tab-close:hover {
-  background-color: var(--danger-soft);
-  color: var(--danger);
-}
-
 .editor-split {
   width: 100%;
   max-width: 1320px;
@@ -8524,10 +8461,7 @@ textarea {
   width: 100%;
   flex-shrink: 0;
   margin-bottom: 10px;
-}
-.editor-topline .editor-tabs {
-  flex: 0 1 780px;
-  margin: 0 auto 0 auto;
+  justify-content: space-between;
 }
 .editor-topline-slot {
   flex: 0 0 28px;
@@ -8575,3 +8509,9 @@ textarea {
   color: var(--accent-text);
   background: var(--accent-soft);
 }
+
+.book-read-options { display: flex; gap: 6px; align-items: center; font-size: 12px; }
+.book-read-note { display: block; color: var(--text-muted); line-height: 1.6; }
+.beats-preview-head .beats-inline-controls { width: 100%; }
+.beats-preview-box .beats-inline-controls button { min-height: 30px; white-space: normal; }
+.beats-preview-box { scroll-margin: 12px; }

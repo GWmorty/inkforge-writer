@@ -22,6 +22,7 @@ export interface EditorStatusBarProps {
   goalPercent: number;
   onCycleWordGoal: () => void;
   appInfo: AppInfo | null;
+  onRetrySave: () => void;
   saveError?: string | null;
   todayWords?: number;
   /** 左右侧栏与专注模式切换（状态栏兜底入口） */
@@ -43,6 +44,7 @@ export function EditorStatusBar({
   goalPercent,
   onCycleWordGoal,
   appInfo,
+  onRetrySave,
   saveError = null,
   todayWords,
   showLeft,
@@ -100,11 +102,9 @@ export function EditorStatusBar({
           )}
           {saveState === 'dirty' && <span>有未保存修改…</span>}
           {saveState === 'error' && (
-            <span title={saveError ?? undefined}>
-              {shortSaveError
-                ? `保存失败：${shortSaveError}，请按 Ctrl+S 重试`
-                : '保存失败，请按 Ctrl+S 重试'}
-            </span>
+            <button type="button" className="btn-ghost-sm" onClick={onRetrySave} title={saveError ?? 'Ctrl+S'}>
+              保存失败{shortSaveError ? '：' + shortSaveError : ''} · 点击重试
+            </button>
           )}
         </span>
       </div>

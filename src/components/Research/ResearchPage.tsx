@@ -1,5 +1,6 @@
+import { LocalLibrary } from './LocalLibrary';
 import { useState, useRef, useEffect } from 'react';
-import { Radar, BookOpen, Star, History } from 'lucide-react';
+import { Radar, BookOpen, Star, History, Library } from 'lucide-react';
 import {
   boards,
   fresh,
@@ -29,7 +30,7 @@ import { beginTask, endTask, type ProjectPatchApplier } from '../../utils/backgr
 import { resolveTaskProfile } from '../../utils/taskProfiles';
 import '../../styles/research.css';
 
-const tabs = ['扫榜选材', '拆书工作台', '选题收藏', '拆书库'];
+const tabs = ['扫榜选材', '拆书工作台', '选题收藏', '拆书库', '批量研读'];
 const techniques = [
   '开篇结构',
   '爽点节奏',
@@ -98,6 +99,8 @@ const relativeTime = (ts: number) => {
   return Math.floor(diff / 86400000) + ' 天前';
 };
 type Props = {
+  studyRequest: { id: string } | null;
+  onStudyHandled: (request: null) => void;
   visible: boolean;
   settings: AiSettings;
   configure: () => void;
@@ -116,6 +119,8 @@ type Props = {
 };
 
 export function ResearchPage({
+  studyRequest,
+  onStudyHandled,
   visible,
   settings,
   configure,
@@ -199,6 +204,36 @@ export function ResearchPage({
   const [compare, setCompare] = useState<Study[]>([]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [wsTab, setWsTab] = useState<'analysis' | 'history'>('analysis');
+  useEffect(() => {
+    if (!studyRequest) return;
+    if (!visible || controller.current) {
+      if (visible) note('另一个任务正在运行，请在任务结束后打开记录。');
+      onStudyHandled(null);
+      return;
+    }
+    if (studyRequest.id === 'local-library') {
+      go(4);
+      note('');
+      onStudyHandled(null);
+      return;
+    }
+    let cancelled = false;
+    go(3);
+    setCompare([]);
+    show(undefined);
+    note('正在载入拆书记录…');
+    void load(studyRequest.id).then((study) => {
+      if (cancelled || controller.current) return;
+      if (!study || study.id !== studyRequest.id) throw new Error('记录不存在');
+      show(study);
+      note(study.complete ? '已打开报告' : '已恢复 ' + study.parts.length + ' 个分析批次，点击「继续分析」后再确认模型。');
+    }).catch((err) => {
+      if (!cancelled) note('无法打开拆书记录：' + String(err));
+    }).finally(() => {
+      if (!cancelled) onStudyHandled(null);
+    });
+    return () => { cancelled = true; };
+  }, [visible, studyRequest, onStudyHandled]);
   const listScrollRef = useRef<HTMLElement | null>(null);
   const savedListScrollRef = useRef(0);
   const count = short ? 0 : mode === '黄金三章' ? 3 : mode === '深度拆书' ? depth : 0;
@@ -546,6 +581,7 @@ export function ResearchPage({
   const bookTitle = title.trim() || book?.title;
   const hasReport = !!data && data.name === bookTitle;
   const showReport = !!busy || hasReport;
+  const displayedProfile = tab === 4 ? resolveRoleProfile('research_deep') : profile;
   const developMode = !!data && ['黄金三章', '深度拆书', '简介'].includes(data.mode);
   const wsHistory = records.filter(
     (r) =>
@@ -555,7 +591,7 @@ export function ResearchPage({
     <main className="research">
       <nav>
         {tabs.map((t, i) => {
-          const Icon = [Radar, BookOpen, Star, History][i];
+          const Icon = [Radar, BookOpen, Star, History, Library][i];
           return (
             <button
               key={t}
@@ -575,14 +611,15 @@ export function ResearchPage({
         <span className="model-switch-anchor">
           <button
             className="rs-model"
+            onClick={configure}
             disabled={!!busy}
             title={
-              profile?.model
-                ? '当前分析模型：' + profile.model
+              displayedProfile?.model
+                ? '当前分析模型：' + displayedProfile.model
                 : '请在拆书工作台中配置分析模型'
             }
           >
-            {profile?.name || '配置分析模型'}
+            {displayedProfile?.name || '配置分析模型'}
           </button>
         </span>
       </nav>
@@ -606,7 +643,11 @@ export function ResearchPage({
           {live && <article>{live.slice(-420)}</article>}
         </div>
       )}
-      <fieldset
+      {tab === 4 ? <LocalLibrary profile={resolveRoleProfile('research_deep')} configure={configure} ask={ask}
+        launch={async t => {
+          if (loadWizardDraft() && !(await ask({ title: '已有建书草稿', message: '编辑新方案或完成建书将替换旧草稿。', action: '继续建书' }))) return;
+          launch(seed(t, platform, channel));
+        }} /> : <fieldset
         disabled={!!busy}
         className={
           'rs-layout ' +
@@ -1293,7 +1334,7 @@ export function ResearchPage({
           )}
         </section>
         )}
-      </fieldset>
+      </fieldset>}
       {data && (
         <ApplyTechniquesDialog
           open={applyOpen}
@@ -1319,7 +1360,7 @@ export function ResearchPage({
                 ],
               }),
               '已添加创作指导规则'
-            );
+            ).catch((err) => note('创作指导保存失败：' + String(err)));
           }}
           onShowToast={(msg) => note(msg)}
         />

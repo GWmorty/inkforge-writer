@@ -119,6 +119,7 @@ export function parseModelJson<T>(rawText: string): { ok: true; data: T } | { ok
 export interface StructuredJsonCallOptions<T> {
   taskLabel: string;
   profileId?: string | null;
+  profileSnapshotId?: string;
   messages: ChatMessage[];
   temperature?: number;
   maxTokens?: number;
@@ -132,6 +133,7 @@ export async function runStructuredJsonPrompt<T>(
 ): Promise<{ data: T; raw: string; retried: boolean }> {
   const firstRes = await runAiStreamOnce({
     profileId: options.profileId,
+    profileSnapshotId: options.profileSnapshotId,
     messages: options.messages,
     temperature: options.temperature,
     maxTokens: options.maxTokens,
@@ -178,6 +180,7 @@ export async function runStructuredJsonPrompt<T>(
 
   const secondRes = await runAiStreamOnce({
     profileId: options.profileId,
+    profileSnapshotId: options.profileSnapshotId,
     messages: repairMessages,
     temperature: 0.2,
     maxTokens: options.maxTokens,
