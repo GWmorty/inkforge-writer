@@ -52,6 +52,7 @@ import {
   type GlobalWritingPreference,
   type PromptDefaultSlot,
 } from './utils/promptIO';
+import type { ImportedPromptPackPayload } from './utils/research/promptExtractor';
 import {
   countTextWords, type Chapter, type CharacterRelation, type CharacterStateMilestone,
   type ForeshadowItem, type GuidanceRule, type LoreEntry, type OutlineBeat, type ProjectData,
@@ -220,10 +221,67 @@ export default function App() {
     []
   );
 
+  const [researchTabRequest, setResearchTabRequest] = useState<{
+    tab: number;
+    nonce: number;
+  } | null>(null);
+
   const openSettingsCenter = useCallback((tab: SettingsCenterTab) => {
     setSettingsTab(tab);
     setSettingsOpen(true);
   }, []);
+
+  const handleOpenNovelPromptExtractor = useCallback(() => {
+    setSettingsOpen(false);
+    setAppView('research');
+    setResearchTabRequest({ tab: 4, nonce: Date.now() });
+  }, []);
+
+  const handleImportExtractedPack = useCallback(
+    async (payload: ImportedPromptPackPayload) => {
+      if (payload.presets.length === 0) return;
+      const merged = [...promptPresets, ...payload.presets];
+      if (window.inkforge) {
+        const saved = await window.inkforge.savePrompts(merged);
+        setPromptPresets(saved);
+      } else {
+        setPromptPresets(merged);
+      }
+      if (payload.setAsDefaults) {
+        setDefaultPromptsByAction((prev) => {
+          const next: DefaultPromptsByAction = { ...prev };
+          for (const preset of payload.presets) {
+            if (preset.group === 'research') next.research = preset.id;
+            else if (preset.group === 'wizard' || preset.action === 'outline') next.outline = preset.id;
+            else if (preset.group === 'polish' || preset.action === 'rewrite') next.rewrite = preset.id;
+            else if (preset.action === 'expand') next.expand = preset.id;
+            else if (preset.action === 'continue') next.continue = preset.id;
+            else next.custom = preset.id;
+          }
+          saveDefaultPromptsByAction(next);
+          return next;
+        });
+      }
+      if (payload.applyGlobalPref && payload.globalPrefText.trim()) {
+        const nextPref: GlobalWritingPreference = {
+          enabled: true,
+          text: payload.globalPrefText.trim(),
+          targets: {
+            research: true,
+            outline: true,
+            writing: true,
+            polish: true,
+          },
+        };
+        setGlobalWritingPref(nextPref);
+        saveGlobalWritingPreference(nextPref);
+      }
+      showToast(
+        `已保存 ${payload.presets.length} 条提炼模板${payload.setAsDefaults ? '并设为各流程默认' : ''}`
+      );
+    },
+    [promptPresets]
+  );
 
   const [editorSelection, setEditorSelection] = useState<EditorSelection | null>(null);
   const [cursorOffset, setCursorOffset] = useState<number>(0);
@@ -2129,11 +2187,13 @@ export default function App() {
           onViewJob={handleBgJobNavigate}
           onResumeStudy={handleResumeStudy}
         />
-        <ResearchPage studyRequest={studyRequest} onStudyHandled={setStudyRequest} visible={appView === 'research'} settings={aiSettings}
+        <ResearchPage studyRequest={studyRequest} onStudyHandled={setStudyRequest} initialTabRequest={researchTabRequest} visible={appView === 'research'} settings={aiSettings}
           presets={promptPresets}
           defaultPromptsByAction={defaultPromptsByAction}
           globalWritingPref={globalWritingPref}
           onOpenPromptManager={() => openSettingsCenter('prompts')}
+          onImportExtractedPack={handleImportExtractedPack}
+          onShowToast={showToast}
           projects={projects}
           currentProjectId={null}
           currentChapterId={null}
@@ -2243,6 +2303,7 @@ export default function App() {
             onChangeDefaultPrompt: handleChangeDefaultPrompt,
             globalWritingPref: globalWritingPref,
             onChangeGlobalWritingPref: handleChangeGlobalWritingPref,
+            onOpenNovelPromptExtractor: handleOpenNovelPromptExtractor,
             onSavePresets: handleSavePrompts,
             onResetDefaultPrompts: handleResetDefaultPrompts,
             theme: theme,
@@ -2460,11 +2521,13 @@ export default function App() {
         onOpenSnapshot={() => setSnapshotDialogOpen(true)}
       />
 
-      <ResearchPage studyRequest={studyRequest} onStudyHandled={setStudyRequest} visible={appView === 'research'} settings={aiSettings}
+      <ResearchPage studyRequest={studyRequest} onStudyHandled={setStudyRequest} initialTabRequest={researchTabRequest} visible={appView === 'research'} settings={aiSettings}
         presets={promptPresets}
         defaultPromptsByAction={defaultPromptsByAction}
         globalWritingPref={globalWritingPref}
         onOpenPromptManager={() => openSettingsCenter('prompts')}
+        onImportExtractedPack={handleImportExtractedPack}
+        onShowToast={showToast}
         projects={projects}
         currentProjectId={project.id}
         currentChapterId={activeChapter?.id ?? null}
@@ -3299,6 +3362,7 @@ export default function App() {
           onChangeDefaultPrompt: handleChangeDefaultPrompt,
           globalWritingPref: globalWritingPref,
           onChangeGlobalWritingPref: handleChangeGlobalWritingPref,
+          onOpenNovelPromptExtractor: handleOpenNovelPromptExtractor,
           onSavePresets: handleSavePrompts,
           onResetDefaultPrompts: handleResetDefaultPrompts,
           theme: theme,

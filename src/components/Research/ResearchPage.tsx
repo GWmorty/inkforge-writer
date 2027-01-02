@@ -18,6 +18,7 @@ import {
   type DefaultPromptsByAction,
   type GlobalWritingPreference,
 } from '../../utils/promptIO';
+import type { ImportedPromptPackPayload } from '../../utils/research/promptExtractor';
 import { ModelSwitchPopover } from '../ModelSwitchPopover';
 import type { WizardDraftState } from '../../types/bookCreation';
 import { parseRanks } from '../../utils/research/rankParser';
@@ -108,12 +109,15 @@ const relativeTime = (ts: number) => {
 type Props = {
   studyRequest: { id: string } | null;
   onStudyHandled: (request: null) => void;
+  initialTabRequest?: { tab: number; nonce: number } | null;
   visible: boolean;
   settings: AiSettings;
   presets?: PromptPreset[];
   defaultPromptsByAction?: DefaultPromptsByAction;
   globalWritingPref?: GlobalWritingPreference;
   onOpenPromptManager?: () => void;
+  onImportExtractedPack?: (payload: ImportedPromptPackPayload) => Promise<void>;
+  onShowToast?: (msg: string) => void;
   configure: () => void;
   onSelectAnalysisProfile: (profileId: string) => void;
   launch: (s: Partial<WizardDraftState>) => void;
@@ -132,12 +136,15 @@ type Props = {
 export function ResearchPage({
   studyRequest,
   onStudyHandled,
+  initialTabRequest,
   visible,
   settings,
   presets = [],
   defaultPromptsByAction,
   globalWritingPref,
   onOpenPromptManager,
+  onImportExtractedPack,
+  onShowToast,
   configure,
   onSelectAnalysisProfile,
   launch,
@@ -234,6 +241,11 @@ export function ResearchPage({
   const [compare, setCompare] = useState<Study[]>([]);
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const [wsTab, setWsTab] = useState<'analysis' | 'history'>('analysis');
+  useEffect(() => {
+    if (initialTabRequest && typeof initialTabRequest.tab === 'number') {
+      go(initialTabRequest.tab);
+    }
+  }, [initialTabRequest]);
   useEffect(() => {
     if (!studyRequest) return;
     if (!visible || controller.current) {
@@ -669,6 +681,8 @@ export function ResearchPage({
           defaultPromptsByAction={defaultPromptsByAction}
           globalWritingPref={globalWritingPref}
           onOpenPromptManager={onOpenPromptManager}
+          onImportExtractedPack={onImportExtractedPack}
+          onShowToast={onShowToast}
           launch={async t => {
           if (loadWizardDraft() && !(await ask({ title: '已有建书草稿', message: '编辑新方案或完成建书将替换旧草稿。', action: '继续建书' }))) return;
           launch(seed(t, platform, channel));

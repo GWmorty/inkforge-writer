@@ -11,7 +11,7 @@ export interface LibraryBook {
   selected: boolean;
   notes: Partial<Record<ReadingMode, { done: number; summary: string; model: string }>>;
 }
-interface Report {
+export interface LibraryReport {
   titles: string[];
   mode: ReadingMode;
   model: string;
@@ -20,6 +20,7 @@ interface Report {
   rules: string;
   topics: Topic[];
 }
+type Report = LibraryReport;
 interface Library {
   books: LibraryBook[];
   reports: Report[];
@@ -165,7 +166,7 @@ async function commit(next: Library, op?: BookStorageOp) {
   listeners.forEach(fn => fn());
 }
 
-async function readBookText(id: string): Promise<string | undefined> {
+export async function readBookText(id: string): Promise<string | undefined> {
   const native = getNativeLibrary();
   if (native) {
     const content = await native.getBook(id);

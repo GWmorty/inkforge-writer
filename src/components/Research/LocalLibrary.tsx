@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
-import { FilePlus2, Trash2, BookOpen, Pause } from 'lucide-react';
+import { FilePlus2, Trash2, BookOpen, Pause, Sparkles } from 'lucide-react';
 import type { ModelProfile } from '../../types/ai';
 import type { PromptPreset } from '../../types/prompts';
 import type { Topic } from '../../types/research';
@@ -14,7 +14,16 @@ import { cancelTask, getBackgroundJobsSnapshot, subscribeBackgroundJobs } from '
 import {
   changeMode, countParts, estimate, getLibrary, importBooks, openLibrary, removeBook,
   removeReport, selectBooks, studyLibrary, subscribeLibrary, isImporting,
+  type LibraryReport,
 } from '../../utils/research/localLibrary';
+import {
+  PROMPT_EXTRACT_TASK_KEY,
+  extractPromptPackFromBooks,
+  extractPromptPackFromReport,
+  type ExtractedPromptPackResult,
+  type ImportedPromptPackPayload,
+} from '../../utils/research/promptExtractor';
+import { PromptPackPreviewModal } from './PromptPackPreviewModal';
 
 export function LocalLibrary({
   profile,
@@ -25,6 +34,8 @@ export function LocalLibrary({
   defaultPromptsByAction,
   globalWritingPref,
   onOpenPromptManager,
+  onImportExtractedPack,
+  onShowToast,
 }: {
   profile: ModelProfile | null;
   configure: () => void;
@@ -34,15 +45,20 @@ export function LocalLibrary({
   defaultPromptsByAction?: DefaultPromptsByAction;
   globalWritingPref?: GlobalWritingPreference;
   onOpenPromptManager?: () => void;
+  onImportExtractedPack?: (payload: ImportedPromptPackPayload) => Promise<void>;
+  onShowToast?: (msg: string) => void;
 }) {
   const { books, reports, mode } = useSyncExternalStore(subscribeLibrary, getLibrary);
   const jobs = useSyncExternalStore(subscribeBackgroundJobs, getBackgroundJobsSnapshot);
   const job = jobs.find(j => j.key === 'local-library');
+  const extractJob = jobs.find(j => j.key === PROMPT_EXTRACT_TASK_KEY);
   const [ready, setReady] = useState(false);
   const [working, setWorking] = useState(false);
   const [message, setMessage] = useState('');
   const [direction, setDirection] = useState('');
   const [index, setIndex] = useState(0);
+  const [extractResult, setExtractResult] = useState<ExtractedPromptPackResult | null>(null);
+  const [previewOpen, setPreviewOpen] = useState(false);
   const [manualPresetId, setManualPresetId] = useState<string | null>(null);
   const researchPresets = presets.filter((p) => getPromptFlowCategory(p) === 'research');
   const defaultResearchId =
@@ -57,7 +73,8 @@ export function LocalLibrary({
   const plan = estimate(direction, profile?.model ?? '');
   const selected = plan.books.length;
   const importing = useSyncExternalStore(subscribeLibrary, isImporting);
-  const busy = importing || working || !!job?.running || !ready;
+  const anyRunning = !!job?.running || !!extractJob?.running;
+  const busy = importing || working || anyRunning || !ready;
   useEffect(() => {
     void openLibrary().then(() => setReady(true), err => setMessage(String(err)));
   }, []);
@@ -85,6 +102,52 @@ export function LocalLibrary({
       .filter(Boolean)
       .join('\n\n');
     await studyLibrary(profile.id, profile.model, direction, extraPrompt || undefined);
+  });
+  const startExtractFromBooks = () => perform(async () => {
+    if (!profile) return configure();
+    const reusableCount = plan.books.filter(b => {
+      const note = b.notes[mode];
+      return note && note.done >= countParts(b, mode) && note.summary.trim();
+    }).length;
+    const estCalls = plan.books.reduce((n, b) => {
+      const note = b.notes[mode];
+      return n + (note && note.done >= countParts(b, mode) && note.summary.trim() ? 0 : countParts(b, mode));
+    }, 0) + 1;
+    if (!(await ask({
+      title: '生成同款提示词包',
+      action: '开始提炼',
+      message: `将从 ${selected} 本书中提炼抽象文风与节奏规律（自动剥离原书人名、设定与原句），生成 4 条可联动提示词模板（正文续写 / 细纲扩写 / 润色改写 / 开书与大纲视角）。` +
+        (reusableCount > 0 ? `已复用 ${reusableCount} 本已读笔记，` : '') +
+        `预计 ${estCalls} 次模型调用（${profile.name} · ${profile.model}）。`,
+    }))) return;
+    const res = await extractPromptPackFromBooks({
+      profileId: profile.id,
+      model: profile.model,
+      direction,
+      existingPresetIds: presets.map((p) => p.id),
+    });
+    if (res) {
+      setExtractResult(res);
+      setPreviewOpen(true);
+    }
+  });
+  const startExtractFromReport = (targetReport: LibraryReport) => perform(async () => {
+    if (!profile) return configure();
+    if (!(await ask({
+      title: '将研读报告转为提示词包',
+      action: '立即转换',
+      message: `基于这份 ${targetReport.titles.length} 本书的已保存报告，1 次模型调用即可生成 4 条可联动提示词模板（正文续写 / 细纲扩写 / 润色改写 / 开书与大纲视角）。`,
+    }))) return;
+    const res = await extractPromptPackFromReport({
+      profileId: profile.id,
+      model: profile.model,
+      report: targetReport,
+      existingPresetIds: presets.map((p) => p.id),
+    });
+    if (res) {
+      setExtractResult(res);
+      setPreviewOpen(true);
+    }
   });
   return (
     <div className="rs-layout rs-batch">
@@ -166,10 +229,20 @@ export function LocalLibrary({
           <p role="status">{job.stage}</p>
           {job.progress && <progress value={job.progress.done} max={job.progress.total} />}
           <button onClick={() => cancelTask(job.key)}><Pause size={14} />暂停研读</button>
-        </> : <button className="rs-primary" disabled={busy || !selected} onClick={start}>
-          <BookOpen size={15} />{profile ? '研读并生成方案' : '配置分析模型'}
-        </button>}
+        </> : extractJob?.running ? <>
+          <p role="status">{extractJob.stage}</p>
+          {extractJob.progress && <progress value={extractJob.progress.done} max={extractJob.progress.total} />}
+          <button onClick={() => cancelTask(extractJob.key)}><Pause size={14} />取消提炼</button>
+        </> : <div className="rs-action-row">
+          <button className="rs-primary" disabled={busy || !selected} onClick={start}>
+            <BookOpen size={15} />{profile ? '研读并生成方案' : '配置分析模型'}
+          </button>
+          <button disabled={busy || !selected} onClick={startExtractFromBooks} title="拆读所选书籍并提炼一套可复用的同款风格提示词包（复用已读笔记）">
+            <Sparkles size={15} />生成同款提示词包
+          </button>
+        </div>}
         {!job?.running && (job?.error || job?.banner) && <p role="status">{job.error || job.banner}</p>}
+        {!extractJob?.running && (extractJob?.error || extractJob?.banner) && <p role="status">{extractJob.error || extractJob.banner}</p>}
         {reports.length > 0 && <>
           <h3>历史报告</h3>
           {reports.map((r, i) => <button key={r.date} aria-pressed={index === i} onClick={() => setIndex(i)}>
@@ -180,8 +253,15 @@ export function LocalLibrary({
       <section>
         {!report ? <div className="rs-empty"><BookOpen size={34} /><h3>从多本书提炼写作规律</h3>
           <p>勾选书籍后生成跨书分析与三个原创选题。确认方案后可以直接进入开书向导。</p></div> : <>
-          <h3>写作规律与题材差异</h3>
-          <small>{report.model} · {report.mode === 'full' ? '全文' : '取样'} · {report.titles.length} 本</small>
+          <div className="rs-report-head-row">
+            <div>
+              <h3>写作规律与题材差异</h3>
+              <small>{report.model} · {report.mode === 'full' ? '全文' : '取样'} · {report.titles.length} 本</small>
+            </div>
+            <button disabled={busy} onClick={() => void startExtractFromReport(report)} title="只需 1 次调用，把这份研读规律转化为 4 条可联动提示词模板">
+              <Sparkles size={14} />转为提示词包
+            </button>
+          </div>
           <details><summary>研读来源及要求</summary>{report.titles.join('、')}<p>{report.direction}</p></details>
           <p>{report.rules}</p>
           {report.topics.map((topic, i) => <div className="rs-topic" key={i}>
@@ -197,6 +277,19 @@ export function LocalLibrary({
           })}>删除报告</button>
         </>}
       </section>
+      <PromptPackPreviewModal
+        open={previewOpen}
+        result={extractResult}
+        onClose={() => setPreviewOpen(false)}
+        onShowToast={onShowToast}
+        onConfirmImport={async (payload) => {
+          if (onImportExtractedPack) {
+            await onImportExtractedPack(payload);
+          } else {
+            onShowToast?.('当前未接入模板保存回调');
+          }
+        }}
+      />
     </div>
   );
 }

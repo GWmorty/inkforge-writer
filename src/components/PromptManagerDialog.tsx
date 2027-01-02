@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Download, Eye, EyeOff, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, Copy, Download, Eye, EyeOff, Plus, RotateCcw, Sparkles, Trash2, Upload } from 'lucide-react';
 import {
   PROMPT_TEMPLATE_VARS,
   WRITING_ACTION_LABELS,
@@ -30,6 +30,7 @@ interface PromptManagerDialogProps {
   onChangeDefaultPrompt?: (slot: PromptDefaultSlot, presetId: string | null) => void;
   globalWritingPref?: GlobalWritingPreference;
   onChangeGlobalWritingPref?: (next: GlobalWritingPreference, quiet?: boolean) => void;
+  onOpenNovelPromptExtractor?: () => void;
   onShowToast?: (msg: string) => void;
   embedded?: boolean;
   onClose: () => void;
@@ -145,6 +146,7 @@ export function PromptManagerDialog({
   onChangeDefaultPrompt,
   globalWritingPref,
   onChangeGlobalWritingPref,
+  onOpenNovelPromptExtractor,
   onShowToast,
   embedded = false,
   onClose,
@@ -154,6 +156,7 @@ export function PromptManagerDialog({
   const [draft, setDraft] = useState<PromptPreset[]>(presets);
   const [flowFilter, setFlowFilter] = useState<'all' | Exclude<PromptFlowCategory, 'system'>>('all');
   const [showSystemTemplates, setShowSystemTemplates] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Partial<Record<PromptFlowCategory, boolean>>>({});
   const [selectedId, setSelectedId] = useState<string>(presets[0]?.id ?? '');
   const [saving, setSaving] = useState(false);
   const importInputRef = useRef<HTMLInputElement>(null);
@@ -609,51 +612,95 @@ export function PromptManagerDialog({
               <span>{flowFilter === 'all' ? '导出全部' : '导出当前类'}</span>
             </button>
           </div>
+          {onOpenNovelPromptExtractor && (
+            <button
+              type="button"
+              className="btn-secondary-sm prompt-extract-entry"
+              onClick={onOpenNovelPromptExtractor}
+              title="前往批量研读页导入小说，自动拆解生成 4 条同款写作提示词模板"
+            >
+              <Sparkles size={12} />
+              <span>从小说提炼同款模板</span>
+            </button>
+          )}
 
           <div className="profile-list">
-            {visiblePresets.map((preset) => {
-              const cat = getPromptFlowCategory(preset);
-              const slot = getDefaultSlotForPreset(preset);
-              const def = defaultPresetMap.get(preset.id);
-              const dirty = Boolean(
-                def &&
-                  (preset.systemPrompt !== def.systemPrompt ||
-                    preset.userPromptTemplate !== def.userPromptTemplate ||
-                    (preset.temperature ?? 0.85) !== (def.temperature ?? 0.85))
-              );
-              const isAssignedDefault =
-                Boolean(slot) && defaultPromptsByAction[slot!] === preset.id;
-              return (
-                <button
-                  key={preset.id}
-                  type="button"
-                  className={`profile-item ${preset.id === activePreset?.id ? 'active' : ''}`}
-                  onClick={() => setSelectedId(preset.id)}
-                >
-                  <div className="profile-item-head">
-                    <span className="profile-item-name">{preset.name}</span>
-                  </div>
-                  <div className="profile-item-badges">
-                    <span className="role-tag role-default">
-                      {cat === 'writing'
-                        ? WRITING_ACTION_LABELS[preset.action]
-                        : FLOW_CATEGORY_LABELS[cat]}
-                    </span>
-                    {isAssignedDefault && (
-                      <span className="role-tag role-active-default">默认</span>
-                    )}
-                    {cat === 'system' && (
-                      <span className="role-tag role-system-hidden">底层</span>
-                    )}
-                    {preset.builtIn && (
-                      <span className="role-tag role-local">
-                        {dirty ? '内置·已改' : '内置'}
+            {(() => {
+              const renderPresetItem = (preset: PromptPreset) => {
+                const cat = getPromptFlowCategory(preset);
+                const slot = getDefaultSlotForPreset(preset);
+                const def = defaultPresetMap.get(preset.id);
+                const dirty = Boolean(
+                  def &&
+                    (preset.systemPrompt !== def.systemPrompt ||
+                      preset.userPromptTemplate !== def.userPromptTemplate ||
+                      (preset.temperature ?? 0.85) !== (def.temperature ?? 0.85))
+                );
+                const isAssignedDefault =
+                  Boolean(slot) && defaultPromptsByAction[slot!] === preset.id;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`profile-item ${preset.id === activePreset?.id ? 'active' : ''}`}
+                    onClick={() => setSelectedId(preset.id)}
+                  >
+                    <div className="profile-item-head">
+                      <span className="profile-item-name">{preset.name}</span>
+                    </div>
+                    <div className="profile-item-badges">
+                      <span className="role-tag role-default">
+                        {cat === 'writing'
+                          ? WRITING_ACTION_LABELS[preset.action]
+                          : FLOW_CATEGORY_LABELS[cat]}
                       </span>
-                    )}
+                      {isAssignedDefault && (
+                        <span className="role-tag role-active-default">默认</span>
+                      )}
+                      {cat === 'system' && (
+                        <span className="role-tag role-system-hidden">底层</span>
+                      )}
+                      {preset.builtIn && (
+                        <span className="role-tag role-local">
+                          {dirty ? '内置·已改' : '内置'}
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              };
+
+              if (flowFilter !== 'all') {
+                return visiblePresets.map(renderPresetItem);
+              }
+
+              const orderedCats: PromptFlowCategory[] = showSystemTemplates
+                ? ['research', 'wizard', 'writing', 'polish', 'system']
+                : ['research', 'wizard', 'writing', 'polish'];
+              return orderedCats.map((cat) => {
+                const groupItems = visiblePresets.filter(
+                  (p) => getPromptFlowCategory(p) === cat
+                );
+                if (groupItems.length === 0) return null;
+                const collapsed = Boolean(collapsedGroups[cat]);
+                return (
+                  <div key={cat} className="prompt-list-group">
+                    <button
+                      type="button"
+                      className="prompt-list-group-head"
+                      onClick={() =>
+                        setCollapsedGroups((prev) => ({ ...prev, [cat]: !prev[cat] }))
+                      }
+                    >
+                      {collapsed ? <ChevronRight size={12} /> : <ChevronDown size={12} />}
+                      <span>{FLOW_CATEGORY_LABELS[cat]}</span>
+                      <span className="prompt-list-group-count">{groupItems.length}</span>
+                    </button>
+                    {!collapsed && groupItems.map(renderPresetItem)}
                   </div>
-                </button>
-              );
-            })}
+                );
+              });
+            })()}
           </div>
 
           <button

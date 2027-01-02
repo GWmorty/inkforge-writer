@@ -55,6 +55,7 @@ interface SettingsCenterDialogProps {
   onChangeDefaultPrompt?: (slot: PromptDefaultSlot, presetId: string | null) => void;
   globalWritingPref?: GlobalWritingPreference;
   onChangeGlobalWritingPref?: (next: GlobalWritingPreference, quiet?: boolean) => void;
+  onOpenNovelPromptExtractor?: () => void;
   onSavePresets: (next: PromptPreset[]) => Promise<void>;
   onResetDefaultPrompts: () => Promise<PromptPreset[]>;
   // Appearance
@@ -139,6 +140,7 @@ export function SettingsCenterDialog({
   onChangeDefaultPrompt,
   globalWritingPref,
   onChangeGlobalWritingPref,
+  onOpenNovelPromptExtractor,
   onSavePresets,
   onResetDefaultPrompts,
   theme,
@@ -225,6 +227,7 @@ export function SettingsCenterDialog({
               onChangeDefaultPrompt={onChangeDefaultPrompt}
               globalWritingPref={globalWritingPref}
               onChangeGlobalWritingPref={onChangeGlobalWritingPref}
+              onOpenNovelPromptExtractor={onOpenNovelPromptExtractor}
               onShowToast={onShowToast}
               onClose={onClose}
               onSavePresets={onSavePresets}
