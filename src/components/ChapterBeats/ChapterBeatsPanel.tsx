@@ -444,8 +444,19 @@ export function ChapterBeatsPanel({
     onShowToast(`已清理 ${writtenOutlineBeats.length} 条已写归档记录`);
   };
 
+  const isReasoningModelName = (modelName?: string): boolean => {
+    if (!modelName) return false;
+    return /reasoner|r1|thinking|flash|qwq|\bo1\b|\bo3\b|\bo4\b/i.test(modelName);
+  };
+
+  const getRoleModelName = (role: 'planning' | 'writing' | 'polish'): string => {
+    const pid = resolveTaskProfileId(aiSettings, role, aiSettings.activeProfileId);
+    return aiSettings.profiles.find((p) => p.id === pid)?.model ?? '';
+  };
+
   const handleExpandBeats = async () => {
     if (!chapter || !currentPlan) return;
+    const isReasoningPlan = isReasoningModelName(getRoleModelName('planning'));
     await runFine('展开细纲', null, 'planning', async ({ ac, profileSnapshotId, stage: report }) => {
       report(`正在将本章章纲拆解为 ${beatCount} 拍具体场景细纲…`);
       const preset = getEffectiveBookCreationPrompt(
@@ -479,6 +490,7 @@ export function ChapterBeatsPanel({
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.65,
+        maxTokens: isReasoningPlan ? 6144 : 4096,
         signal: ac.signal,
         validate: (d) =>
           Array.isArray(d.beats) && d.beats.length > 0 ? null : '未返回 beats 数组',
@@ -496,14 +508,17 @@ export function ChapterBeatsPanel({
     });
   };
 
-  const computeStageMaxTokens = (words: number) =>
-    Math.min(8192, Math.max(4096, Math.round(words * 2.4)));
+  const computeStageMaxTokens = (words: number, isReasoning: boolean) =>
+    isReasoning
+      ? Math.min(16384, Math.max(10240, Math.round(words * 4.5)))
+      : Math.min(8192, Math.max(4096, Math.round(words * 2.4)));
 
   const handleGenerateDraft = async (
     mode: 'from_scratch' | 'continue_draft' | 'rewrite',
     appendToCurrentPreview = false
   ) => {
     if (!chapter || !currentPlan) return;
+    const isReasoningWriter = isReasoningModelName(getRoleModelName('writing'));
     const prevPreview = appendToCurrentPreview ? streamDraft : '';
     const targetWords = Math.max(500, currentPlan.targetWords || 2500);
     await runFine(mode === 'continue_draft' ? '续写正文' : mode === 'rewrite' ? '重写正文' : '按纲生成',
@@ -539,63 +554,100 @@ export function ChapterBeatsPanel({
         actDirective?: string;
         labelPrefix: string;
       }): Promise<{ text: string; aborted: boolean }> => {
-        stage(params.labelPrefix);
-        const { messages, temperature } = buildWritingBriefMessages({
-          project,
-          chapter,
-          plan: {
-            ...currentPlan,
-            targetWords: params.actWords,
-            maxWords: Math.max(params.actWords + 1000, Math.round(params.actWords * 1.4)),
-          },
-          presets,
-          mode: params.actMode,
-          selectedProseExamples: selectedProse,
-          includeStageConstraints: includeStage,
-          includeStoryFacts: includeFacts,
-          rewriteInstruction,
-          existingDraftOverride:
-            params.actMode === 'continue_draft'
-              ? `${chapter.content && !stitched ? chapter.content : stitched || chapter.content}`
-              : undefined,
-          stageDirective: params.actDirective,
-          beatsOverride: params.actBeats,
-          stageTargetWords: params.actWords,
-        });
+        const thinkingGuard = isReasoningWriter
+          ? '【思考控制】思考过程请保持简明（不超过 400 字），切勿在思考中预写整段正文，尽快直接输出正式正文。'
+          : '';
+        const mergedDirective = [params.actDirective, thinkingGuard]
+          .filter(Boolean)
+          .join('\n');
 
-        let lastUiFlushAt = 0;
-        let reasoningChars = 0;
-        const baseBeforeAct = stitched;
+        let lastReasoningChars = 0;
+        const maxAttempts = 2;
 
-        const res = await runAiStreamOnce({
-          profileSnapshotId,
-          profileId: resolveTaskProfileId(aiSettings, 'writing', aiSettings.activeProfileId),
-          messages,
-          temperature,
-          maxTokens: computeStageMaxTokens(params.actWords),
-          signal: ac.signal,
-          onChunk: (acc, _contentDelta, reasoningDelta) => {
-            if (reasoningDelta) {
-              reasoningChars += reasoningDelta.length;
-            }
-            const now = Date.now();
-            if (now - lastUiFlushAt < 90) return;
-            lastUiFlushAt = now;
-            if (!acc && reasoningChars > 0) {
-              stage(
-                `${params.labelPrefix}（模型思考中 ${reasoningChars} 字）…`
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          if (ac.signal.aborted) return { text: '', aborted: true };
+          const isRetry = attempt > 0;
+          const attemptLabel = isRetry
+            ? `${params.labelPrefix}（思考占满上限，扩容至 16384 重试中）`
+            : params.labelPrefix;
+          stage(attemptLabel);
+
+          const retryExtra = isRetry
+            ? '\n【紧急重试】上次因思考过长耗尽输出预算导致正文为空！本次请尽量跳过长推理，直接开始写正式正文。'
+            : '';
+
+          const { messages, temperature } = buildWritingBriefMessages({
+            project,
+            chapter,
+            plan: {
+              ...currentPlan,
+              targetWords: params.actWords,
+              maxWords: Math.max(params.actWords + 1000, Math.round(params.actWords * 1.4)),
+            },
+            presets,
+            mode: params.actMode,
+            selectedProseExamples: selectedProse,
+            includeStageConstraints: includeStage,
+            includeStoryFacts: includeFacts,
+            rewriteInstruction,
+            existingDraftOverride:
+              params.actMode === 'continue_draft'
+                ? `${chapter.content && !stitched ? chapter.content : stitched || chapter.content}`
+                : undefined,
+            stageDirective: `${mergedDirective}${retryExtra}`.trim() || undefined,
+            beatsOverride: params.actBeats,
+            stageTargetWords: params.actWords,
+          });
+
+          let lastUiFlushAt = 0;
+          let reasoningChars = 0;
+          const baseBeforeAct = stitched;
+
+          const res = await runAiStreamOnce({
+            profileSnapshotId,
+            profileId: resolveTaskProfileId(aiSettings, 'writing', aiSettings.activeProfileId),
+            messages,
+            temperature: isRetry ? Math.max(0.5, temperature - 0.15) : temperature,
+            maxTokens: isRetry ? 16384 : computeStageMaxTokens(params.actWords, isReasoningWriter),
+            signal: ac.signal,
+            onChunk: (acc, _contentDelta, reasoningDelta) => {
+              if (reasoningDelta) {
+                reasoningChars += reasoningDelta.length;
+              }
+              const now = Date.now();
+              if (now - lastUiFlushAt < 90) return;
+              lastUiFlushAt = now;
+              if (!acc && reasoningChars > 0) {
+                stage(`${attemptLabel}（模型思考中 ${reasoningChars} 字）…`);
+              } else if (acc) {
+                const combinedPreview = baseBeforeAct ? `${baseBeforeAct}\n\n${acc}` : acc;
+                const totalNow = combinedPreview.replace(/\s+/g, '').length;
+                updateTask(jobKey, { progress: { done: totalNow, total: targetWords } });
+                stage(`${attemptLabel}（累计已生成 ${totalNow} / ${targetWords} 字）…`);
+                preview(combinedPreview);
+              }
+            },
+          });
+
+          if (res.aborted) return { text: '', aborted: true };
+          const text = res.content.trim();
+          lastReasoningChars = Math.max(reasoningChars, res.reasoning?.length ?? 0);
+          const truncatedEmpty =
+            !text && (res.finishReason === 'length' || res.finishReason === 'max_tokens');
+
+          if (text) {
+            return { text, aborted: false };
+          }
+          if (!truncatedEmpty || attempt === maxAttempts - 1) {
+            if (truncatedEmpty) {
+              throw Error(
+                `模型思考内容占满输出上限（思考约 ${lastReasoningChars} 字，正文 0 字），请缩短目标字数或切换非思考模型（如 deepseek-chat）后重试。`
               );
-            } else if (acc) {
-              const combinedPreview = baseBeforeAct ? `${baseBeforeAct}\n\n${acc}` : acc;
-              const totalNow = combinedPreview.replace(/\s+/g, '').length;
-              updateTask(jobKey, { progress: { done: totalNow, total: targetWords } });
-              stage(`${params.labelPrefix}（累计已生成 ${totalNow} / ${targetWords} 字）…`);
-              preview(combinedPreview);
             }
-          },
-        });
-
-        return { text: res.content.trim(), aborted: res.aborted };
+            return { text: '', aborted: false };
+          }
+        }
+        return { text: '', aborted: false };
       };
 
       for (let i = 0; i < actCount; i += 1) {

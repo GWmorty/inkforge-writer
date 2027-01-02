@@ -739,6 +739,24 @@ export function StoryBibleModal({
                       </option>
                     ))}
                   </select>
+                  {bible.profile.platform === 'custom' && (
+                    <input
+                      type="text"
+                      className="text-input"
+                      style={{ marginTop: 6 }}
+                      value={bible.profile.platformCustomName ?? ''}
+                      onChange={(e) =>
+                        setBible((p) => ({
+                          ...p,
+                          profile: {
+                            ...p.profile,
+                            platformCustomName: e.target.value,
+                          },
+                        }))
+                      }
+                      placeholder="例如：实体出版 / 豆瓣阅读 / 严肃文学 / 轻小说 / 个人连载"
+                    />
+                  )}
                 </div>
                 <div className="form-field">
                   <label>叙事视角</label>

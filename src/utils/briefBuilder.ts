@@ -76,6 +76,26 @@ export function formatPlatformDisplay(
   return PLATFORM_LABELS[platform] ?? '自定义平台';
 }
 
+export function buildPlatformStyleGuidance(
+  platform: WizardDraftState['platform'],
+  customName?: string
+): string {
+  if (platform === 'custom') {
+    const label = customName?.trim() || '作者自定义载体/风格';
+    return `【自定义平台与定位优先 · ${label}】作者明确未选择传统网文平台，请严禁机械套用起点/番茄爽文套路（如强行打脸、系统升级、夸张震惊体或刻意断章钩子），完全按「${label}」与题材、叙述口吻自然创作。`;
+  }
+  if (platform === 'fanqie' || platform === 'qimao') {
+    return '【平台气质参考】节奏明快、冲突清晰、情绪落点明确。';
+  }
+  if (platform === 'jjwxc') {
+    return '【平台气质参考】重视人设张力、关系推进与细腻氛围。';
+  }
+  if (platform === 'qidian') {
+    return '【平台气质参考】重视核心设定、逻辑自洽与长线成长机制。';
+  }
+  return '';
+}
+
 export function formatChapterDisplayTitle(chapterNo: number, rawTitle: string): string {
   const clean = rawTitle
     .replace(/^第\s*[0-9一二两三四五六七八九十百千万零〇]+\s*[章回节话]\s*[:：\-—·\s]*/i, '')
@@ -734,6 +754,7 @@ export function buildWritingBriefMessages(options: BuildBriefWriteOptions): {
   const vars = {
     perspective: PERSPECTIVE_LABELS[bible.profile.perspective],
     voice: bible.profile.voice || '自然克制',
+    platform: formatPlatformDisplay(bible.profile.platform, bible.profile.platformCustomName),
     endingRule,
     targetWords: effectiveTargetWords,
     maxWords: effectiveMaxWords,
@@ -771,6 +792,13 @@ export function buildWritingBriefMessages(options: BuildBriefWriteOptions): {
   };
 
   let systemContent = renderPromptTemplate(preset.systemPrompt, vars);
+  const platformGuidance = buildPlatformStyleGuidance(
+    bible.profile.platform,
+    bible.profile.platformCustomName
+  );
+  if (platformGuidance && bible.profile.platform === 'custom') {
+    systemContent = `${systemContent}\n\n${platformGuidance}`;
+  }
   const antiAiBlock = buildAntiAiPromptBlock(project, resolveStyleGuard(project));
   if (antiAiBlock) {
     systemContent = `${systemContent}\n\n${antiAiBlock}`;

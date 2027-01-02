@@ -7,7 +7,12 @@ function stripCodeFences(raw: string): string {
   if (fenced && fenced[1]) {
     return fenced[1].trim();
   }
-  return trimmed.replace(/^```(?:json)?/i, '').replace(/```$/i, '').trim();
+  const openFenceIdx = trimmed.search(/```(?:json)?\s*/i);
+  if (openFenceIdx >= 0) {
+    const afterOpen = trimmed.slice(openFenceIdx).replace(/^```(?:json)?\s*/i, '');
+    return afterOpen.replace(/```$/i, '').trim();
+  }
+  return trimmed;
 }
 
 function extractBalancedObject(text: string): string | null {
@@ -46,8 +51,21 @@ function extractBalancedObject(text: string): string | null {
   return null;
 }
 
+function isLikelyClosingQuote(text: string, quoteIndex: number): boolean {
+  let j = quoteIndex + 1;
+  while (j < text.length) {
+    const c = text[j];
+    if (c === ' ' || c === '\n' || c === '\r' || c === '\t') {
+      j += 1;
+      continue;
+    }
+    return c === ':' || c === ',' || c === '}' || c === ']';
+  }
+  return true;
+}
+
 function repairJsonText(candidate: string): string {
-  // Replace raw newlines inside JSON strings and trailing commas before } or ]
+  // Replace raw newlines/control chars inside strings, escape stray inner ASCII double quotes, and strip trailing commas
   let out = '';
   let inString = false;
   let escaped = false;
@@ -61,14 +79,20 @@ function repairJsonText(candidate: string): string {
         out += ch;
         escaped = true;
       } else if (ch === '"') {
-        out += ch;
-        inString = false;
+        if (isLikelyClosingQuote(candidate, i)) {
+          out += ch;
+          inString = false;
+        } else {
+          out += '\\"';
+        }
       } else if (ch === '\n') {
         out += '\\n';
       } else if (ch === '\r') {
         // skip CR inside strings
       } else if (ch === '\t') {
         out += '\\t';
+      } else if (ch.charCodeAt(0) < 0x20) {
+        out += ' ';
       } else {
         out += ch;
       }
@@ -80,6 +104,36 @@ function repairJsonText(candidate: string): string {
     }
   }
   return out.replace(/,\s*([}\]])/g, '$1');
+}
+
+function closeTruncatedJson(candidate: string): string | null {
+  const start = candidate.indexOf('{');
+  if (start < 0) return null;
+  let src = candidate.slice(start);
+  let inString = false;
+  let escaped = false;
+  const stack: string[] = [];
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{') stack.push('}');
+    else if (ch === '[') stack.push(']');
+    else if (ch === '}' || ch === ']') {
+      if (stack.length > 0 && stack[stack.length - 1] === ch) stack.pop();
+    }
+  }
+  if (inString) src += '"';
+  src = src.replace(/,\s*$/, '');
+  while (stack.length > 0) {
+    src += stack.pop();
+  }
+  return src.replace(/,\s*([}\]])/g, '$1');
 }
 
 export function parseModelJson<T>(rawText: string): { ok: true; data: T } | { ok: false; error: string } {
@@ -108,11 +162,25 @@ export function parseModelJson<T>(rawText: string): { ok: true; data: T } | { ok
           return { ok: true, data: parsed };
         }
       } catch {
-        // continue
+        const closed = closeTruncatedJson(repairJsonText(cand));
+        if (closed) {
+          try {
+            const parsed = JSON.parse(closed) as T;
+            if (parsed && typeof parsed === 'object') {
+              return { ok: true, data: parsed };
+            }
+          } catch {
+            // continue
+          }
+        }
       }
     }
   }
 
+  if (!cleaned.includes('{')) {
+    const brief = cleaned.replace(/\s+/g, ' ').slice(0, 80);
+    return { ok: false, error: `模型返回了非 JSON 说明文本（${brief}${cleaned.length > 80 ? '…' : ''}）` };
+  }
   return { ok: false, error: '未能从模型输出中提取有效 JSON 对象' };
 }
 

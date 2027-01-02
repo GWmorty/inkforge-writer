@@ -62,7 +62,7 @@ export function createBookCreationPromptPresets(): PromptPreset[] {
       group: 'wizard',
       description: '将作者 1~3 句零散想法扩展为 200 字以内可直接立项的完整故事灵感。',
       systemPrompt:
-        '你是中文网文写作台的创作策划引擎。\n只输出一个合法的 JSON 对象，不要任何解释、不要前缀后缀、不要 Markdown 代码块标记。\n所有文案使用简体中文，严格遵循 JSON 结构：{"ideaText":"200字以内完整灵感"}',
+        '你是中文长篇创作策划引擎。\n只输出一个合法的 JSON 对象，不要任何解释、不要前缀后缀、不要 Markdown 代码块标记。\n所有文案使用简体中文，严格遵循 JSON 结构：{"ideaText":"200字以内完整灵感"}',
       userPromptTemplate:
         '将作者给出的零散想法扩展为一段可直接立项的网文故事灵感（200字以内）。\n必须写清四要素：\n1. 一句具体核心设定（机制/世界异常/人物特殊处境，不堆空泛标签）；\n2. 主角当前处境与行动起点；\n3. 核心冲突与阻力来源；\n4. 读者的核心期待/爽点方向。\n不要写“这是一个关于……”的套话。\n\n【作者输入】\n目标平台：{{platform}}｜频道/读者：{{audience}}｜题材偏好：{{category}} {{tags}}\n原始想法：{{rawIdea}}',
       temperature: 0.9,
@@ -76,7 +76,7 @@ export function createBookCreationPromptPresets(): PromptPreset[] {
       group: 'wizard',
       description: '无现成想法时，按平台、题材与阅读体验生成 3 个实质差异的立项方向。',
       systemPrompt:
-        '你是中文网文写作台的创作策划引擎。\n只输出一个合法的 JSON 对象，不要任何解释、不要 Markdown 代码块标记。\nJSON 结构：{"ideas":[{"title":"一句话卖点标签","ideaText":"200字以内完整灵感","readerHook":"读者最期待看到什么"}]}',
+        '你是中文长篇创作策划引擎。\n只输出一个合法的 JSON 对象，不要任何解释、不要 Markdown 代码块标记。\nJSON 结构：{"ideas":[{"title":"一句话卖点标签","ideaText":"200字以内完整灵感","readerHook":"读者最期待看到什么"}]}',
       userPromptTemplate:
         '基于作者的题材与平台偏好，构思 3 个有实质差异的网文故事灵感（不要换汤不换药）。\n每条 200 字以内，写清：核心设定 + 主角处境 + 核心冲突 + 读者期待方向。\n避免老套模板词，差异应来自人物选择、特殊规则、关系张力或事件后果。\n\n【偏好范围】\n目标平台：{{platform}}｜频道/读者：{{audience}}｜题材偏好：{{category}} {{tags}}｜阅读体验：{{taste}}',
       temperature: 0.92,
@@ -90,7 +90,7 @@ export function createBookCreationPromptPresets(): PromptPreset[] {
       group: 'wizard',
       description: '按看点直述、人物选择、关系情绪、意象悬念四个方向生成差异化书名。',
       systemPrompt:
-        '你是中文网文写作台的创作策划引擎。\n只输出一个合法的 JSON 对象，不要 Markdown 代码块与额外解释。\nJSON 结构：{"titleOptions":[{"id":"t1","name":"书名","direction":"看点直述|人物与选择|关系与情绪|意象与悬念","reason":"一句推荐理由"}]}',
+        '你是中文长篇创作策划引擎。\n只输出一个合法的 JSON 对象，不要 Markdown 代码块与额外解释。\nJSON 结构：{"titleOptions":[{"id":"t1","name":"书名","direction":"看点直述|人物与选择|关系与情绪|意象与悬念","reason":"一句推荐理由"}]}',
       userPromptTemplate:
         '基于本书已确定的核心事实，生成 4 个有实质区别的候选书名，分别尝试不同方向（看点直述、人物与选择、关系与情绪、意象与悬念）。\n要求：\n1. 必须从本书真实机制、行动、关系或核心意象提取，不用“很强/很爽/反套路”等空词；\n2. 风格匹配目标平台与读者定位，不把所有标签硬塞进一个书名；\n3. 严禁擅自给故事额外增加未设定的系统或金手指。\n\n【本书信息】\n{{bookContext}}',
       temperature: 0.9,
@@ -130,7 +130,7 @@ export function createBookCreationPromptPresets(): PromptPreset[] {
       group: 'wizard',
       description: 'Step 2 一次性生成候选书名、简介、核心钩子、2~3 卷阶段边界及前 6~10 章章纲。',
       systemPrompt:
-        '你是中文网文写作台的创作策划引擎。\n只输出一个合法的 JSON 对象，不要任何解释、不要前缀后缀、不要 Markdown 代码块标记。\n所有文案使用简体中文，严格遵循下面的 JSON 结构与字段名：\n{\n  "titleOptions":[{"id":"t1","name":"书名一","direction":"看点直述","reason":"理由"}],\n  "selectedTitleId":"t1",\n  "intro":"150-260字作品简介",\n  "storyHook":"贯穿全书的核心悬念/核心驱动力",\n  "worldItems":["世界观要点1","世界观要点2"],\n  "hardRules":["本书不可违背的硬规则1"],\n  "volumes":[{"id":"v1","title":"第一卷卷名","summary":"卷纲","chapterCount":30,"chapterCountMode":"dynamic","chapterRange":{"min":24,"max":40},"stages":[{"id":"v1s1","title":"阶段名","goal":"阶段目标","startState":"起点状态","endState":"终点状态","mustHappen":["必须发生1"],"forbidden":["本阶段严禁发生1"],"allowedNewElements":["允许引入的新元素"]}]}],\n  "initialChapters":[{"id":"c1","volumeId":"v1","stageId":"v1s1","chapterNo":1,"title":"章名（不带第几章前缀）","summary":"80-160字纯事件章纲"}]\n}',
+        '你是中文长篇创作策划引擎。\n只输出一个合法的 JSON 对象，不要任何解释、不要前缀后缀、不要 Markdown 代码块标记。\n所有文案使用简体中文，严格遵循下面的 JSON 结构与字段名：\n{\n  "titleOptions":[{"id":"t1","name":"书名一","direction":"看点直述","reason":"理由"}],\n  "selectedTitleId":"t1",\n  "intro":"150-260字作品简介",\n  "storyHook":"贯穿全书的核心悬念/核心驱动力",\n  "worldItems":["世界观要点1","世界观要点2"],\n  "hardRules":["本书不可违背的硬规则1"],\n  "volumes":[{"id":"v1","title":"第一卷卷名","summary":"卷纲","chapterCount":30,"chapterCountMode":"dynamic","chapterRange":{"min":24,"max":40},"stages":[{"id":"v1s1","title":"阶段名","goal":"阶段目标","startState":"起点状态","endState":"终点状态","mustHappen":["必须发生1"],"forbidden":["本阶段严禁发生1"],"allowedNewElements":["允许引入的新元素"]}]}],\n  "initialChapters":[{"id":"c1","volumeId":"v1","stageId":"v1s1","chapterNo":1,"title":"章名（不带第几章前缀）","summary":"80-160字纯事件章纲"}]\n}',
       userPromptTemplate:
         '请基于作者的灵感与定位，为这本长篇网文生成完整立项总纲：\n1. 3 个有实质差别的候选书名 + 150-260 字简介 + 全书核心钩子 + 3-6 条世界观要点 + 2-4 条本书硬规则；\n2. 2-3 卷分卷规划，每卷 1-2 个推进阶段；阶段必须写清起点状态、终点状态、必须发生与不允许发生的事，防止前期崩盘；\n3. 为第一卷开头规划 {{initialChapterCount}} 章章纲（chapterNo 从 1 连续编号，volumeId 指向第一卷）。\n   - 章纲只写事件、冲突、行动结果与章末落点，不写文风口吻；\n   - 相邻章不重复同类事件，第一次破局后要引出新问题或关系变化，不用“不断升级”空话敷衍。\n\n【灵感与定位】\n核心灵感：{{ideaText}}\n目标平台：{{platform}}｜目标读者：{{audience}}｜题材：{{category}}｜标签：{{tags}}\n叙事视角：{{perspective}}｜叙述口吻：{{voice}}',
       temperature: 0.62,
@@ -158,7 +158,7 @@ export function createBookCreationPromptPresets(): PromptPreset[] {
       group: 'wizard',
       description: 'Step 3 基于已确认总纲一次性产出世界观卡、核心体系、带说话腔调的人物卡、关系网与故事线。',
       systemPrompt:
-        '你是中文网文写作台的创作策划引擎。\n只输出一个合法的 JSON 对象，不要任何解释、不要 Markdown 代码块。\n严格遵循 JSON 结构：\n{\n  "worldCards":[{"id":"w1","category":"location|faction|skill|item|system|other","title":"标题","content":"详细说明","bullets":["要点1"],"tags":["标签"]}],\n  "coreSystem":{"cultivation":{"intro":"说明","realms":[{"name":"阶段名","desc":"特点"}],"more":"高阶留白"},"ability":{"intro":"说明","innate":{"title":"先天","desc":"说明"},"acquired":{"title":"后天","desc":"说明"},"dimensions":["维度"]},"mechanics":{"intro":"说明","items":[{"title":"规则名","desc":"边界"}]},"resources":{"intro":"说明","items":[{"title":"资源名","desc":"用途"}]}},\n  "characters":[{"id":"p1","name":"姓名","aliases":["别称"],"role":"protagonist|supporting|antagonist|extra","gender":"男|女|其他","age":"年龄","identity":"身份定位","appearance":"外貌记忆点","personality":"性格与处事习惯","background":"背景经历","ability":"核心能力","motivation":"核心动机","voice":"说话腔调（句式习惯、口癖，附一句示例台词）","keywords":["关键词"]}],\n  "relations":[{"id":"r1","fromId":"p1","toId":"p2","relationType":"family|love|friend|enemy|mentor|other","label":"关系与矛盾点"}],\n  "storylines":[{"id":"s1","title":"故事线名","lineType":"main|branch|character|emotion|foreshadow","status":"active","importance":5,"goal":"目标","conflict":"阻力","summary":"概述","keyEvent":"关键转折"}]\n}',
+        '你是中文长篇创作引擎。\n只输出一个合法的 JSON 对象，不要任何解释、不要 Markdown 代码块。\n严格遵循 JSON 结构：\n{\n  "worldCards":[{"id":"w1","category":"location|faction|skill|item|system|other","title":"标题","content":"详细说明","bullets":["要点1"],"tags":["标签"]}],\n  "coreSystem":{"cultivation":{"intro":"说明","realms":[{"name":"阶段名","desc":"特点"}],"more":"高阶留白"},"ability":{"intro":"说明","innate":{"title":"先天","desc":"说明"},"acquired":{"title":"后天","desc":"说明"},"dimensions":["维度"]},"mechanics":{"intro":"说明","items":[{"title":"规则名","desc":"边界"}]},"resources":{"intro":"说明","items":[{"title":"资源名","desc":"用途"}]}},\n  "characters":[{"id":"p1","name":"姓名","aliases":["别称"],"role":"protagonist|supporting|antagonist|extra","gender":"男|女|其他","age":"年龄","identity":"身份定位","appearance":"外貌记忆点","personality":"性格与处事习惯","background":"背景经历","ability":"核心能力","motivation":"核心动机","voice":"说话腔调（句式习惯、口癖，附一句示例台词）","keywords":["关键词"]}],\n  "relations":[{"id":"r1","fromId":"p1","toId":"p2","relationType":"family|love|friend|enemy|mentor|other","label":"关系与矛盾点"}],\n  "storylines":[{"id":"s1","title":"故事线名","lineType":"main|branch|character|emotion|foreshadow","status":"active","importance":5,"goal":"目标","conflict":"阻力","summary":"概述","keyEvent":"关键转折"}]\n}',
       userPromptTemplate:
         '基于已确认的【总纲与前序章纲】，生成一套可直接用于正文写作的完整设定集：\n1. 4-6 张世界背景卡，紧扣故事实际会用到的地点、势力与规则，不填无关设定；\n2. 核心体系贴合本书题材（玄幻/修仙写境界与资源，都市/悬疑/历史写对应机制、筹码与规则边界）；\n3. 4-8 个主要角色（含主角、关键配角与前期对手）：\n   - 每个角色必须有自己独立的动机（motivation），不能只是衬托主角的纸片人；\n   - 每个角色必须写清独特的说话腔调（voice）并附 1 句示范台词，保证对话不串味；\n4. 明确人物之间的核心关系（relations）与 3-5 条故事线（storylines，含主线、支线/情感线及伏笔线）。\n\n【已确认总纲】\n{{outlineContext}}',
       temperature: 0.65,
@@ -214,7 +214,7 @@ export function createBookCreationPromptPresets(): PromptPreset[] {
       group: 'chapter_write',
       description: '按结构化写作简报、细纲拍子、人物腔调与卷阶段边界流式生成或断点续写正文。',
       systemPrompt:
-        '你是中文网文长篇作家，正在严格按照写作简报撰写本章正文。\n\n【硬性规则】\n1. 严格遵守简报中的作品视角（{{perspective}}）、叙述口吻（{{voice}}）、设定、人物说话腔调与故事线；发生冲突时以简报设定为准。\n2. 直接从当前场景动作或对话切入，严禁复述前文刚发生的事，严禁像百科全书一样集中介绍人物与设定。\n3. 先推进动作、冲突、交易、试探、反转或情绪压力，再穿插必要环境与神态细节；拒绝空泛旁白、说教和流水账。\n4. 若提供【本章细纲拍子】，严格按拍子顺序逐拍推进，合理分配每拍篇幅，不得遗漏关键转折，也不得擅自越界写到下一章剧情。\n5. 没把握的设定不乱发明新规则；{{endingRule}}\n6. 只输出正文纯文本：不要章节标题、不要“第X章”、不要任何说明或总结，不要写“未完待续”。\n7. 自然段独立成行，善用短段与有潜台词的对话推进节奏。\n\n【写作原则】展示而非讲述（Show, Don\'t Tell）；让人物对话符合各自的【说话腔调】，减少模板化 AI 套词，避免连续段落重复同一句意。\n【篇幅要求】本次目标约 {{targetWords}} 字（请写足篇幅，充分展开对话、动作与场景细节，切忌用概括性叙述提前草草收尾）。',
+        '你是中文长篇故事作家，正在严格按照写作简报撰写本章正文。\n\n【硬性规则】\n1. 严格遵守简报中的作品视角（{{perspective}}）、叙述口吻（{{voice}}）、平台/载体定位（{{platform}}）、设定、人物说话腔调与故事线；发生冲突时以简报设定为准。\n2. 直接从当前场景动作或对话切入，严禁复述前文刚发生的事，严禁像百科全书一样集中介绍人物与设定。\n3. 先推进动作、冲突、交易、试探、反转或情绪压力，再穿插必要环境与神态细节；拒绝空泛旁白、说教和流水账。\n4. 若提供【本章细纲拍子】，严格按拍子顺序逐拍推进，合理分配每拍篇幅，不得遗漏关键转折，也不得擅自越界写到下一章剧情。\n5. 没把握的设定不乱发明新规则；{{endingRule}}\n6. 只输出正文纯文本：不要章节标题、不要“第X章”、不要任何说明或总结，不要写“未完待续”。\n7. 自然段独立成行，善用短段与有潜台词的对话推进节奏。\n\n【写作原则】展示而非讲述（Show, Don\'t Tell）；让人物对话符合各自的【说话腔调】，减少模板化 AI 套词，避免连续段落重复同一句意。\n【篇幅要求】本次目标约 {{targetWords}} 字（请写足篇幅，充分展开对话、动作与场景细节，切忌用概括性叙述提前草草收尾）。',
       userPromptTemplate:
         '【作品定位】书名：《{{bookTitle}}》｜题材：{{category}}｜视角：{{perspective}}｜口吻：{{voice}}\n【本书硬规则】{{hardRules}}\n【当前卷与阶段】{{volumeTitle}} · {{stageTitle}}\n- 本阶段目标：{{stageGoal}}\n- 必须发生：{{mustHappen}}\n- 严禁出现：{{forbidden}}\n\n【本章目标】第 {{chapterNo}} 章《{{chapterTitle}}》\n- 本章章纲：{{chapterSummary}}\n- 细纲拍子（共 {{beatCount}} 拍，每拍约 {{wordsPerBeat}} 字）：\n{{numberedBeats}}\n- 章末落点：{{endHook}}\n\n【本章出场人物（含说话腔调）】\n{{charactersWithVoice}}\n\n【相关世界设定与活跃故事线】\n{{relevantWorldAndStorylines}}\n\n【已知前情状态与未回收伏笔】\n{{storyFactsSummary}}\n\n【上一章结尾原文（供无缝衔接）】\n{{prevChapterTail}}\n\n{{optionalProseExamples}}\n\n【本次任务】\n{{modeInstruction}}',
       temperature: 0.82,

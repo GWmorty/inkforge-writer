@@ -28,6 +28,7 @@ import {
   renderPromptTemplate,
 } from '../../prompts/bookCreationPrompts';
 import {
+  buildPlatformStyleGuidance,
   clearWizardDraft,
   formatPlatformDisplay,
   loadWizardDraft,
@@ -255,6 +256,12 @@ export function BookWizardModal({
     }
   };
 
+  const withCustomPlatformSystem = (baseSystem: string) => {
+    if (draft.platform !== 'custom') return baseSystem;
+    const g = buildPlatformStyleGuidance(draft.platform, draft.platformCustomName);
+    return g ? `${baseSystem}\n\n${g}` : baseSystem;
+  };
+
   const handleBrainstormIdeas = () => {
     void runWithAbort('正在生成 3 个差异化灵感方向…', async (signal) => {
       const preset = getEffectiveBookCreationPrompt(
@@ -272,7 +279,7 @@ export function BookWizardModal({
         taskLabel: '灵感三方向激发',
         profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
-          { role: 'system', content: preset.systemPrompt },
+          { role: 'system', content: withCustomPlatformSystem(preset.systemPrompt) },
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.92,
@@ -307,7 +314,7 @@ export function BookWizardModal({
         taskLabel: '脑洞扩展',
         profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
-          { role: 'system', content: preset.systemPrompt },
+          { role: 'system', content: withCustomPlatformSystem(preset.systemPrompt) },
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.9,
@@ -364,21 +371,25 @@ export function BookWizardModal({
         presets,
         BOOK_CREATION_PROMPT_IDS.outlineGenerate
       );
-      const userText = renderPromptTemplate(preset.userPromptTemplate, {
-        initialChapterCount: draft.initialChapterCount,
-        ideaText: draft.ideaText.trim() || '请按题材与平台构思开篇',
-        platform: formatPlatformDisplay(draft.platform, draft.platformCustomName),
-        audience: draft.audience,
-        category: draft.category,
-        tags: draft.tags.join('、') || '无',
-        perspective: PERSPECTIVE_LABELS[draft.perspective],
-        voice: draft.voice,
-      });
+      const userText =
+        renderPromptTemplate(preset.userPromptTemplate, {
+          initialChapterCount: draft.initialChapterCount,
+          ideaText: draft.ideaText.trim() || '请按题材与平台构思开篇',
+          platform: formatPlatformDisplay(draft.platform, draft.platformCustomName),
+          audience: draft.audience,
+          category: draft.category,
+          tags: draft.tags.join('、') || '无',
+          perspective: PERSPECTIVE_LABELS[draft.perspective],
+          voice: draft.voice,
+        }) +
+        (draft.intro.trim()
+          ? `\n【已有简介参考（如有请保持方向一致）】\n${draft.intro.trim()}`
+          : '');
       const { data } = await runStructuredJsonPrompt<OutlineJsonPayload>({
         taskLabel: '立项总纲生成',
         profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
-          { role: 'system', content: preset.systemPrompt },
+          { role: 'system', content: withCustomPlatformSystem(preset.systemPrompt) },
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.62,
@@ -410,7 +421,7 @@ export function BookWizardModal({
         taskLabel: '书名候选生成',
         profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
-          { role: 'system', content: preset.systemPrompt },
+          { role: 'system', content: withCustomPlatformSystem(preset.systemPrompt) },
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.9,
@@ -443,7 +454,7 @@ export function BookWizardModal({
       const res = await runAiStreamOnce({
         profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
-          { role: 'system', content: preset.systemPrompt },
+          { role: 'system', content: withCustomPlatformSystem(preset.systemPrompt) },
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.9,
@@ -470,7 +481,7 @@ export function BookWizardModal({
       const res = await runAiStreamOnce({
         profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
-          { role: 'system', content: preset.systemPrompt },
+          { role: 'system', content: withCustomPlatformSystem(preset.systemPrompt) },
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.78,
@@ -624,7 +635,7 @@ export function BookWizardModal({
         taskLabel: '整套设定生成',
         profileId: resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId),
         messages: [
-          { role: 'system', content: preset.systemPrompt },
+          { role: 'system', content: withCustomPlatformSystem(preset.systemPrompt) },
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.65,

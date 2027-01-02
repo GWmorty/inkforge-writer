@@ -129,13 +129,13 @@ export function WizardStep1Idea({
 
         {draft.platform === 'custom' && (
           <div className="form-field">
-            <label>自定义平台名</label>
+            <label>自定义平台 / 创作载体</label>
             <input
               type="text"
               className="text-input"
               value={draft.platformCustomName ?? ''}
               onChange={(e) => onChange({ platformCustomName: e.target.value })}
-              placeholder="例如：刺猬猫 / 飞卢 / 纵横 / 个人连载"
+              placeholder="例如：实体出版 / 严肃文学 / 豆瓣阅读 / 轻小说 / 个人连载（不按传统网文套路写）"
             />
           </div>
         )}
