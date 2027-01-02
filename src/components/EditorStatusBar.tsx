@@ -2,10 +2,6 @@ import {
   CheckCircle2,
   Maximize2,
   Minimize2,
-  PanelLeftClose,
-  PanelLeftOpen,
-  PanelRightClose,
-  PanelRightOpen,
   Save,
 } from 'lucide-react';
 import type { AppInfo } from '../types/electron';
@@ -25,11 +21,7 @@ export interface EditorStatusBarProps {
   onRetrySave: () => void;
   saveError?: string | null;
   todayWords?: number;
-  /** 左右侧栏与专注模式切换（状态栏兜底入口） */
-  showLeft: boolean;
-  onToggleLeft: () => void;
-  showRight: boolean;
-  onToggleRight: () => void;
+  /** 专注模式切换（左右侧栏收起/展开已统一放在面板头部与编辑区顶角） */
   isFocusMode: boolean;
   onToggleFocus: () => void;
 }
@@ -47,10 +39,6 @@ export function EditorStatusBar({
   onRetrySave,
   saveError = null,
   todayWords,
-  showLeft,
-  onToggleLeft,
-  showRight,
-  onToggleRight,
   isFocusMode,
   onToggleFocus,
 }: EditorStatusBarProps) {
@@ -62,16 +50,6 @@ export function EditorStatusBar({
       style={visible ? undefined : { display: 'none' }}
     >
       <div className="statusbar-left">
-        <button
-          type="button"
-          className="statusbar-icon-btn"
-          onClick={onToggleLeft}
-          title={showLeft ? '收起左栏' : '展开左栏'}
-          aria-label={showLeft ? '收起左栏' : '展开左栏'}
-        >
-          {showLeft ? <PanelLeftClose size={13} /> : <PanelLeftOpen size={13} />}
-        </button>
-        <span className="divider">·</span>
         <span>
           本章 {activeWordStats.total.toLocaleString()} 字
           <span className="statusbar-cjk-detail">
@@ -136,15 +114,6 @@ export function EditorStatusBar({
           aria-label={isFocusMode ? '退出专注模式' : '专注码字模式'}
         >
           {isFocusMode ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
-        </button>
-        <button
-          type="button"
-          className="statusbar-icon-btn"
-          onClick={onToggleRight}
-          title={showRight ? '收起右栏' : '展开右栏'}
-          aria-label={showRight ? '收起右栏' : '展开右栏'}
-        >
-          {showRight ? <PanelRightClose size={13} /> : <PanelRightOpen size={13} />}
         </button>
       </div>
     </footer>

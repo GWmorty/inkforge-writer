@@ -1,5 +1,19 @@
 # 更新日志
 
+## v0.5.6
+
+### 安全性、性能与工程瘦身
+
+- **API Key 本地加密存储**：使用 Electron 原生 `safeStorage` 加密保存模型 API Key（Windows 下走系统 DPAPI），并兼容旧版明文 Key 自动无损迁移。
+- **分章存储与增量异步写入**：作品存储升级为 v2 目录结构（`project.json` + `chapters/<id>.json` + `references/<id>.json`）。列表加载仅读元数据；自动保存改为按作品串行异步执行，只重写发生改动的脏章节并清理已删除章节文件；打开旧版单文件作品会自动无损迁移。
+- **主进程剥离测试与截图代码**：烟雾测试与截图脚本抽离为独立的 `automation.cjs`，正式打包不再包含测试与截图代码，`main.ts` 由 1,933 行精简至 669 行。
+
+### 写作体验与界面优化
+
+- **历史快照 Diff 对比视图**：快照弹窗默认展示与当前正文的行级差异对比（`+N / -M`），支持「只看差异」折叠相同行与一键切回原文预览。
+- **整书查找与替换（`Ctrl+H`）**：编辑器工具栏新增「替换」入口，支持当前章 / 整本书范围切换、实时命中统计与跳转、同步联动替换设定卡 / 大纲 / 伏笔；写前自动备份当前章快照并支持一键撤销本次替换。
+- **清理重复 UI 控件**：移除「选材拆书」次级导航栏中与顶栏右上角重复的模型配置按钮；移除底部状态栏中与左右面板头部重复的收起/展开侧栏按钮，保留专注码字模式开关（`Ctrl+\`）。
+
 ## [v0.5.5](https://github.com/GWmorty/inkforge-writer/releases/tag/v0.5.5)
 
 Windows x64 · [安装版](https://github.com/GWmorty/inkforge-writer/releases/download/v0.5.5/InkForge-Writer-0.5.5-setup.exe) · [便携版](https://github.com/GWmorty/inkforge-writer/releases/download/v0.5.5/InkForge-Writer-0.5.5-portable.exe)

@@ -10,7 +10,7 @@ import {
 import {
   ArrowDown, ArrowUp, BookMarked, BookOpen, ChevronDown, ChevronRight, Feather,
   FilePlus2, FolderOpen, FolderPlus, ListChecks, ListTree, PanelLeftClose, PanelLeftOpen,
-  PanelRightClose, PanelRightOpen, Pencil, Sparkles,
+  PanelRightClose, PanelRightOpen, Pencil, ReplaceAll, Sparkles,
   Trash2, Type, Undo2, Users,
 } from 'lucide-react';
 import {
@@ -111,6 +111,7 @@ export default function App() {
   const [showChapterNotes, setShowChapterNotes] = useState(false);
   const [taskCenterOpen, setTaskCenterOpen] = useState(false);
   const [snapshotDialogOpen, setSnapshotDialogOpen] = useState(false);
+  const [findReplaceOpen, setFindReplaceOpen] = useState(false);
   const [trashDialogOpen, setTrashDialogOpen] = useState(false);
   const [aiWritingBusyLabel, setAiWritingBusyLabel] = useState<string | null>(null);
   const [researchSeed, setResearchSeed] = useState<Partial<WizardDraftState>>();
@@ -422,12 +423,19 @@ export default function App() {
     setSearchOpen(true);
   }, []);
 
+  const handleOpenFindReplace = useCallback(() => {
+    if (!project) return;
+    setAppView('editor');
+    setFindReplaceOpen(true);
+  }, [project]);
+
   useGlobalShortcuts({
     onSave: handleShortcutSave,
     onSnapshot: handleShortcutSnapshot,
     onToggleFocus: handleShortcutToggleFocus,
     onSearch: handleOpenSearch,
     onQuickAi: handleQuickAi,
+    onFindReplace: handleOpenFindReplace,
   });
 
   // Keep rightTab valid when project kind changes
@@ -2272,6 +2280,15 @@ export default function App() {
         >
           <span>分屏</span>
         </button>
+        <button
+          type="button"
+          className="notes-toggle-btn"
+          onClick={handleOpenFindReplace}
+          title="查找与整书替换 (Ctrl+H)"
+        >
+          <ReplaceAll size={13} />
+          <span>替换</span>
+        </button>
       </div>
 
       {showChapterNotes && (
@@ -3042,10 +3059,6 @@ export default function App() {
         saveError={saveError}
         onRetrySave={handleShortcutSave}
         todayWords={todayWords}
-        showLeft={showLeft}
-        onToggleLeft={() => setShowLeft((v) => !v)}
-        showRight={showRight}
-        onToggleRight={() => setShowRight((v) => !v)}
         isFocusMode={isFocusMode}
         onToggleFocus={toggleFocusMode}
       />
@@ -3132,6 +3145,15 @@ export default function App() {
           chapter: activeChapter,
           onClose: () => setSnapshotDialogOpen(false),
           onRestoreContent: handleRestoreSnapshot,
+          onShowToast: showToast,
+        }}
+        findReplace={{
+          open: findReplaceOpen,
+          project: project,
+          activeChapter: activeChapter,
+          onClose: () => setFindReplaceOpen(false),
+          onApplyProject: handleApplyCalibratedProject,
+          onSelectChapter: handleOpenChapter,
           onShowToast: showToast,
         }}
         trash={{

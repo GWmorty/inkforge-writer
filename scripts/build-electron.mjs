@@ -10,7 +10,7 @@ const sharedConfig = {
   platform: 'node',
   format: 'cjs',
   target: 'node20',
-  external: ['electron'],
+  external: ['electron', './automation.cjs'],
   sourcemap: true,
 };
 
@@ -25,6 +25,14 @@ await Promise.all([
     entryPoints: [resolve(process.cwd(), 'electron/preload.ts')],
     outfile: resolve(outDir, 'preload.cjs'),
   }),
+  build({
+    ...sharedConfig,
+    external: ['electron'],
+    entryPoints: [resolve(process.cwd(), 'electron/automation.ts')],
+    outfile: resolve(outDir, 'automation.cjs'),
+  }),
 ]);
 
-console.log('[build-electron] Built dist-electron/main.cjs and dist-electron/preload.cjs');
+console.log(
+  '[build-electron] Built dist-electron/main.cjs, preload.cjs, and automation.cjs'
+);

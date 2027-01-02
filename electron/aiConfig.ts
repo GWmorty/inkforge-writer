@@ -1,7 +1,38 @@
+import { safeStorage } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { TASK_ROLE_LABELS, type AiSettings, type ModelProfile, type TaskRole } from '../src/types/ai';
+
+const ENC_PREFIX = 'enc:v1:';
+
+function isEncryptionAvailable(): boolean {
+  try {
+    return typeof safeStorage?.isEncryptionAvailable === 'function' && safeStorage.isEncryptionAvailable();
+  } catch {
+    return false;
+  }
+}
+
+function encryptApiKey(plain: string): string {
+  if (!plain || plain.startsWith(ENC_PREFIX)) return plain;
+  if (!isEncryptionAvailable()) return plain;
+  try {
+    return `${ENC_PREFIX}${safeStorage.encryptString(plain).toString('base64')}`;
+  } catch {
+    return plain;
+  }
+}
+
+function decryptApiKey(stored: string): string {
+  if (!stored || !stored.startsWith(ENC_PREFIX)) return stored;
+  try {
+    const raw = Buffer.from(stored.slice(ENC_PREFIX.length), 'base64');
+    return safeStorage.decryptString(raw);
+  } catch {
+    return '';
+  }
+}
 
 function normalizeTaskProfiles(raw: unknown): Partial<Record<TaskRole, string | null>> | undefined {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
@@ -79,16 +110,38 @@ export class AiConfigService {
     try {
       const raw = readFileSync(this.filePath, 'utf-8');
       const parsed = JSON.parse(raw) as AiSettings;
-      const profiles = Array.isArray(parsed.profiles) ? parsed.profiles : [];
+      const rawProfiles = Array.isArray(parsed.profiles) ? parsed.profiles : [];
+      let needsMigration = false;
+      const encryptReady = isEncryptionAvailable();
+      const profiles = rawProfiles.map((p) => {
+        const storedKey = typeof p.apiKey === 'string' ? p.apiKey : '';
+        if (storedKey && !storedKey.startsWith(ENC_PREFIX) && encryptReady) {
+          needsMigration = true;
+        }
+        return {
+          ...p,
+          apiKey: decryptApiKey(storedKey),
+        };
+      });
       const activeExists = profiles.some((p) => p.id === parsed.activeProfileId);
       const analysisExists = profiles.some((p) => p.id === parsed.analysisProfileId);
       const taskProfiles = normalizeTaskProfiles(parsed.taskProfiles);
-      return {
+      const result: AiSettings = {
         profiles,
         activeProfileId: activeExists ? parsed.activeProfileId : profiles[0]?.id ?? null,
         analysisProfileId: analysisExists ? parsed.analysisProfileId : null,
         ...(taskProfiles ? { taskProfiles } : {}),
       };
+      if (needsMigration) {
+        this.writeAtomic({
+          ...result,
+          profiles: result.profiles.map((p) => ({
+            ...p,
+            apiKey: encryptApiKey(p.apiKey),
+          })),
+        });
+      }
+      return result;
     } catch {
       return {
         profiles: [],
@@ -105,6 +158,7 @@ export class AiConfigService {
         name: p.name.trim() || '未命名模型',
         baseUrl: p.baseUrl.trim().replace(/\/+$/, ''),
         model: p.model.trim(),
+        apiKey: typeof p.apiKey === 'string' ? p.apiKey : '',
         temperature: Number.isFinite(p.temperature) ? p.temperature : 0.8,
         topP: Number.isFinite(p.topP) ? p.topP : 0.9,
         maxTokens: Number.isFinite(p.maxTokens) ? Math.max(64, Math.round(p.maxTokens)) : 2048,
@@ -129,7 +183,13 @@ export class AiConfigService {
       normalized.analysisProfileId = null;
     }
 
-    this.writeAtomic(normalized);
+    this.writeAtomic({
+      ...normalized,
+      profiles: normalized.profiles.map((p) => ({
+        ...p,
+        apiKey: encryptApiKey(p.apiKey),
+      })),
+    });
     return normalized;
   }
 

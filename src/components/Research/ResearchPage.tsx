@@ -581,7 +581,6 @@ export function ResearchPage({
   const bookTitle = title.trim() || book?.title;
   const hasReport = !!data && data.name === bookTitle;
   const showReport = !!busy || hasReport;
-  const displayedProfile = tab === 4 ? resolveRoleProfile('research_deep') : profile;
   const developMode = !!data && ['黄金三章', '深度拆书', '简介'].includes(data.mode);
   const wsHistory = records.filter(
     (r) =>
@@ -608,20 +607,6 @@ export function ResearchPage({
             </button>
           );
         })}
-        <span className="model-switch-anchor">
-          <button
-            className="rs-model"
-            onClick={configure}
-            disabled={!!busy}
-            title={
-              displayedProfile?.model
-                ? '当前分析模型：' + displayedProfile.model
-                : '请在拆书工作台中配置分析模型'
-            }
-          >
-            {displayedProfile?.name || '配置分析模型'}
-          </button>
-        </span>
       </nav>
       {message && (
         <div className="rs-message" role="status">

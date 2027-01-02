@@ -6,6 +6,7 @@ export interface GlobalShortcutHandlers {
   onToggleFocus: () => void; // Ctrl/Cmd+\
   onSearch?: () => void; // Ctrl/Cmd+K
   onQuickAi?: () => void; // Ctrl/Cmd+J
+  onFindReplace?: () => void; // Ctrl/Cmd+H
 }
 
 /**
@@ -47,6 +48,14 @@ export function useGlobalShortcuts(handlers: GlobalShortcutHandlers): void {
         if (handlersRef.current.onQuickAi) {
           e.preventDefault();
           handlersRef.current.onQuickAi();
+        }
+        return;
+      }
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'h') {
+        if (handlersRef.current.onFindReplace) {
+          e.preventDefault();
+          handlersRef.current.onFindReplace();
         }
       }
     };

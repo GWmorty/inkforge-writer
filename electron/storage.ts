@@ -5,19 +5,39 @@ import {
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
+import {
+  mkdir,
+  readdir,
+  rename,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import { basename, extname, join } from 'node:path';
 import type {
   AiDraft,
+  Chapter,
   ChapterSnapshot,
   CreateProjectInput,
   ProjectData,
   ProjectSummary,
+  ReferenceText,
 } from '../src/types/models';
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{4,80}$/;
+const SAFE_ITEM_ID_RE = /^[a-zA-Z0-9_-]{1,120}$/;
+
+interface ProjectManifest extends Omit<ProjectData, 'chapters' | 'references'> {
+  formatVersion: 2;
+  chapterIds: string[];
+  referenceIds: string[];
+  chapterCount: number;
+  wordCount: number;
+  referenceCount: number;
+}
 
 function countNonWhitespace(text: string): number {
   return text.replace(/\s+/g, '').length;
@@ -27,6 +47,32 @@ function assertValidId(id: string): void {
   if (!SAFE_ID_RE.test(id)) {
     throw new Error(`Invalid project ID: ${id}`);
   }
+}
+
+function toSafeFileId(id: string): string {
+  if (!SAFE_ITEM_ID_RE.test(id)) {
+    throw new Error(`Invalid item ID: ${id}`);
+  }
+  return id;
+}
+
+function normalizeProjectData(parsed: ProjectData): ProjectData {
+  return {
+    ...parsed,
+    volumes: Array.isArray(parsed.volumes) ? parsed.volumes : [],
+    chapters: Array.isArray(parsed.chapters) ? parsed.chapters : [],
+    deletedChapters: Array.isArray(parsed.deletedChapters) ? parsed.deletedChapters : [],
+    references: Array.isArray(parsed.references) ? parsed.references : [],
+    lore: Array.isArray(parsed.lore) ? parsed.lore : [],
+    foreshadows: Array.isArray(parsed.foreshadows) ? parsed.foreshadows : [],
+    outline: Array.isArray(parsed.outline) ? parsed.outline : [],
+    storyArcs: Array.isArray(parsed.storyArcs) ? parsed.storyArcs : [],
+    relations: Array.isArray(parsed.relations) ? parsed.relations : [],
+    stateTimeline: Array.isArray(parsed.stateTimeline) ? parsed.stateTimeline : [],
+    guidanceRules: Array.isArray(parsed.guidanceRules) ? parsed.guidanceRules : [],
+    styleGuard: parsed.styleGuard,
+    storyBrief: parsed.storyBrief,
+  };
 }
 
 export function decodeTextBuffer(buf: Buffer): string {
@@ -52,6 +98,9 @@ export class LocalStorageService {
   private readonly projectsDir: string;
   private readonly snapshotsDir: string;
   private readonly draftsDir: string;
+  private readonly chapterCache = new Map<string, Map<string, string>>();
+  private readonly referenceCache = new Map<string, Map<string, string>>();
+  private readonly saveQueues = new Map<string, Promise<unknown>>();
 
   constructor(baseUserDataPath: string) {
     this.dataDir = join(baseUserDataPath, 'inkforge-data');
@@ -77,15 +126,66 @@ export class LocalStorageService {
     return join(this.projectsDir, `${id}.json`);
   }
 
+  private getProjectDir(id: string): string {
+    assertValidId(id);
+    return join(this.projectsDir, id);
+  }
+
+  private getProjectManifestPath(id: string): string {
+    return join(this.getProjectDir(id), 'project.json');
+  }
+
+  private getChaptersDir(id: string): string {
+    return join(this.getProjectDir(id), 'chapters');
+  }
+
+  private getReferencesDir(id: string): string {
+    return join(this.getProjectDir(id), 'references');
+  }
+
   private writeAtomicJson(filePath: string, data: unknown): void {
     const tmpPath = `${filePath}.tmp`;
     writeFileSync(tmpPath, JSON.stringify(data, null, 2), 'utf-8');
     renameSync(tmpPath, filePath);
   }
 
+  private writeAtomicString(filePath: string, serialized: string): void {
+    const tmpPath = `${filePath}.tmp`;
+    writeFileSync(tmpPath, serialized, 'utf-8');
+    renameSync(tmpPath, filePath);
+  }
+
+  private async writeAtomicStringAsync(filePath: string, serialized: string): Promise<void> {
+    const tmpPath = `${filePath}.tmp`;
+    await writeFile(tmpPath, serialized, 'utf-8');
+    await rename(tmpPath, filePath);
+  }
+
+  private buildManifest(project: ProjectData): { manifest: ProjectManifest; summary: ProjectSummary } {
+    const summary = this.summarize(project);
+    const { chapters, references, ...rest } = project;
+    const manifest: ProjectManifest = {
+      ...rest,
+      formatVersion: 2,
+      chapterIds: chapters.map((ch) => toSafeFileId(ch.id)),
+      referenceIds: references.map((ref) => toSafeFileId(ref.id)),
+      chapterCount: summary.chapterCount,
+      wordCount: summary.wordCount,
+      referenceCount: summary.referenceCount,
+    };
+    return { manifest, summary };
+  }
+
   private seedIfEmpty(): void {
-    const files = readdirSync(this.projectsDir).filter((f) => f.endsWith('.json'));
-    if (files.length > 0) return;
+    const entries = readdirSync(this.projectsDir, { withFileTypes: true });
+    const hasProject = entries.some((entry) => {
+      if (entry.isFile() && entry.name.endsWith('.json')) return true;
+      if (entry.isDirectory() && SAFE_ID_RE.test(entry.name)) {
+        return existsSync(join(this.projectsDir, entry.name, 'project.json'));
+      }
+      return false;
+    });
+    if (hasProject) return;
 
     const now = new Date().toISOString();
     const volId = `vol-${randomUUID().slice(0, 8)}`;
@@ -176,14 +276,54 @@ export class LocalStorageService {
 
   listProjects(): ProjectSummary[] {
     this.ensureDirs();
-    const files = readdirSync(this.projectsDir).filter((f) => f.endsWith('.json'));
+    const entries = readdirSync(this.projectsDir, { withFileTypes: true });
     const summaries: ProjectSummary[] = [];
+    const seenIds = new Set<string>();
 
-    for (const file of files) {
+    // Prefer v2 directory manifests (only reads metadata, never opens chapter files)
+    for (const entry of entries) {
+      if (!entry.isDirectory() || !SAFE_ID_RE.test(entry.name)) continue;
+      const manifestPath = join(this.projectsDir, entry.name, 'project.json');
+      if (!existsSync(manifestPath)) continue;
       try {
-        const raw = readFileSync(join(this.projectsDir, file), 'utf-8');
+        const raw = readFileSync(manifestPath, 'utf-8');
+        const parsed = JSON.parse(raw) as ProjectManifest;
+        if (parsed && parsed.id) {
+          seenIds.add(parsed.id);
+          summaries.push({
+            id: parsed.id,
+            title: parsed.title,
+            kind: parsed.kind,
+            description: parsed.description ?? '',
+            chapterCount:
+              typeof parsed.chapterCount === 'number'
+                ? parsed.chapterCount
+                : Array.isArray(parsed.chapterIds)
+                  ? parsed.chapterIds.length
+                  : 0,
+            wordCount: typeof parsed.wordCount === 'number' ? parsed.wordCount : 0,
+            referenceCount:
+              typeof parsed.referenceCount === 'number'
+                ? parsed.referenceCount
+                : Array.isArray(parsed.referenceIds)
+                  ? parsed.referenceIds.length
+                  : 0,
+            updatedAt: parsed.updatedAt,
+          });
+        }
+      } catch {
+        // Ignore corrupted or unrelated manifest files
+      }
+    }
+
+    // Backward-compatibility: read unmigrated v1 single-file JSON projects
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+      try {
+        const raw = readFileSync(join(this.projectsDir, entry.name), 'utf-8');
         const parsed = JSON.parse(raw) as ProjectData;
-        if (parsed && parsed.id && Array.isArray(parsed.chapters)) {
+        if (parsed && parsed.id && !seenIds.has(parsed.id) && Array.isArray(parsed.chapters)) {
+          seenIds.add(parsed.id);
           summaries.push(this.summarize(parsed));
         }
       } catch {
@@ -195,28 +335,80 @@ export class LocalStorageService {
   }
 
   loadProject(id: string): ProjectData {
-    const filePath = this.getProjectPath(id);
-    if (!existsSync(filePath)) {
+    const manifestPath = this.getProjectManifestPath(id);
+    if (existsSync(manifestPath)) {
+      const rawManifest = readFileSync(manifestPath, 'utf-8');
+      const manifest = JSON.parse(rawManifest) as ProjectManifest;
+      const chaptersDir = this.getChaptersDir(id);
+      const refsDir = this.getReferencesDir(id);
+      const chCache = new Map<string, string>();
+      const refCache = new Map<string, string>();
+
+      const chapters: Chapter[] = [];
+      const chapterIds = Array.isArray(manifest.chapterIds) ? manifest.chapterIds : [];
+      for (const chId of chapterIds) {
+        const safeId = toSafeFileId(chId);
+        const chPath = join(chaptersDir, `${safeId}.json`);
+        if (!existsSync(chPath)) continue;
+        try {
+          const chRaw = readFileSync(chPath, 'utf-8');
+          const ch = JSON.parse(chRaw) as Chapter;
+          if (ch && ch.id) {
+            chapters.push(ch);
+            chCache.set(ch.id, chRaw);
+          }
+        } catch {
+          // Ignore single corrupted chapter file so other chapters remain accessible
+        }
+      }
+
+      const references: ReferenceText[] = [];
+      const referenceIds = Array.isArray(manifest.referenceIds) ? manifest.referenceIds : [];
+      for (const refId of referenceIds) {
+        const safeId = toSafeFileId(refId);
+        const refPath = join(refsDir, `${safeId}.json`);
+        if (!existsSync(refPath)) continue;
+        try {
+          const refRaw = readFileSync(refPath, 'utf-8');
+          const ref = JSON.parse(refRaw) as ReferenceText;
+          if (ref && ref.id) {
+            references.push(ref);
+            refCache.set(ref.id, refRaw);
+          }
+        } catch {
+          // Ignore single corrupted reference file
+        }
+      }
+
+      this.chapterCache.set(id, chCache);
+      this.referenceCache.set(id, refCache);
+
+      const {
+        formatVersion: _fv,
+        chapterIds: _cIds,
+        referenceIds: _rIds,
+        chapterCount: _cc,
+        wordCount: _wc,
+        referenceCount: _rc,
+        ...rest
+      } = manifest;
+
+      return normalizeProjectData({
+        ...rest,
+        chapters,
+        references,
+      } as ProjectData);
+    }
+
+    const legacyPath = this.getProjectPath(id);
+    if (!existsSync(legacyPath)) {
       throw new Error(`Project not found: ${id}`);
     }
-    const raw = readFileSync(filePath, 'utf-8');
-    const parsed = JSON.parse(raw) as ProjectData;
-    return {
-      ...parsed,
-      volumes: Array.isArray(parsed.volumes) ? parsed.volumes : [],
-      chapters: Array.isArray(parsed.chapters) ? parsed.chapters : [],
-      deletedChapters: Array.isArray(parsed.deletedChapters) ? parsed.deletedChapters : [],
-      references: Array.isArray(parsed.references) ? parsed.references : [],
-      lore: Array.isArray(parsed.lore) ? parsed.lore : [],
-      foreshadows: Array.isArray(parsed.foreshadows) ? parsed.foreshadows : [],
-      outline: Array.isArray(parsed.outline) ? parsed.outline : [],
-      storyArcs: Array.isArray(parsed.storyArcs) ? parsed.storyArcs : [],
-      relations: Array.isArray(parsed.relations) ? parsed.relations : [],
-      stateTimeline: Array.isArray(parsed.stateTimeline) ? parsed.stateTimeline : [],
-      guidanceRules: Array.isArray(parsed.guidanceRules) ? parsed.guidanceRules : [],
-      styleGuard: parsed.styleGuard,
-      storyBrief: parsed.storyBrief,
-    };
+    const raw = readFileSync(legacyPath, 'utf-8');
+    const loaded = normalizeProjectData(JSON.parse(raw) as ProjectData);
+    // Auto-migrate legacy v1 single-file project to v2 directory layout losslessly
+    this.saveProject(loaded, { preserveUpdatedAt: true });
+    return loaded;
   }
 
   createProject(input: CreateProjectInput): ProjectData {
@@ -271,21 +463,196 @@ export class LocalStorageService {
     return project;
   }
 
-  saveProject(project: ProjectData): ProjectSummary {
-    const filePath = this.getProjectPath(project.id);
+  saveProject(
+    project: ProjectData,
+    options?: { preserveUpdatedAt?: boolean }
+  ): ProjectSummary {
+    const id = project.id;
+    const projectDir = this.getProjectDir(id);
+    const chaptersDir = this.getChaptersDir(id);
+    const refsDir = this.getReferencesDir(id);
+    const manifestPath = this.getProjectManifestPath(id);
+    const legacyPath = this.getProjectPath(id);
+
+    mkdirSync(chaptersDir, { recursive: true });
+    mkdirSync(refsDir, { recursive: true });
+
+    const updated: ProjectData = {
+      ...project,
+      updatedAt: options?.preserveUpdatedAt ? project.updatedAt : new Date().toISOString(),
+    };
+
+    const prevChCache = this.chapterCache.get(id) ?? new Map<string, string>();
+    const nextChCache = new Map<string, string>();
+    const activeChFiles = new Set<string>();
+    for (const ch of updated.chapters) {
+      const safeId = toSafeFileId(ch.id);
+      const fileName = `${safeId}.json`;
+      activeChFiles.add(fileName);
+      const serialized = JSON.stringify(ch);
+      const targetPath = join(chaptersDir, fileName);
+      if (prevChCache.get(ch.id) !== serialized || !existsSync(targetPath)) {
+        this.writeAtomicString(targetPath, serialized);
+      }
+      nextChCache.set(ch.id, serialized);
+    }
+    for (const fileName of readdirSync(chaptersDir)) {
+      if (fileName.endsWith('.json') && !activeChFiles.has(fileName)) {
+        try {
+          unlinkSync(join(chaptersDir, fileName));
+        } catch {
+          // Ignore cleanup errors for removed chapters
+        }
+      }
+    }
+
+    const prevRefCache = this.referenceCache.get(id) ?? new Map<string, string>();
+    const nextRefCache = new Map<string, string>();
+    const activeRefFiles = new Set<string>();
+    for (const ref of updated.references) {
+      const safeId = toSafeFileId(ref.id);
+      const fileName = `${safeId}.json`;
+      activeRefFiles.add(fileName);
+      const serialized = JSON.stringify(ref);
+      const targetPath = join(refsDir, fileName);
+      if (prevRefCache.get(ref.id) !== serialized || !existsSync(targetPath)) {
+        this.writeAtomicString(targetPath, serialized);
+      }
+      nextRefCache.set(ref.id, serialized);
+    }
+    for (const fileName of readdirSync(refsDir)) {
+      if (fileName.endsWith('.json') && !activeRefFiles.has(fileName)) {
+        try {
+          unlinkSync(join(refsDir, fileName));
+        } catch {
+          // Ignore cleanup errors for removed references
+        }
+      }
+    }
+
+    const { manifest, summary } = this.buildManifest(updated);
+    this.writeAtomicJson(manifestPath, manifest);
+    this.chapterCache.set(id, nextChCache);
+    this.referenceCache.set(id, nextRefCache);
+
+    // Clean up legacy v1 single-file JSON only after v2 manifest is safely committed
+    if (existsSync(projectDir) && existsSync(manifestPath) && existsSync(legacyPath)) {
+      try {
+        unlinkSync(legacyPath);
+      } catch {
+        // Ignore if legacy file cannot be removed right now
+      }
+    }
+
+    return summary;
+  }
+
+  saveProjectAsync(project: ProjectData): Promise<ProjectSummary> {
+    const id = project.id;
+    assertValidId(id);
+    const prev = this.saveQueues.get(id) ?? Promise.resolve();
+    const task = prev
+      .catch(() => undefined)
+      .then(() => this.performSaveProjectAsync(project));
+    this.saveQueues.set(id, task);
+    task.finally(() => {
+      if (this.saveQueues.get(id) === task) {
+        this.saveQueues.delete(id);
+      }
+    });
+    return task;
+  }
+
+  private async performSaveProjectAsync(project: ProjectData): Promise<ProjectSummary> {
+    const id = project.id;
+    const chaptersDir = this.getChaptersDir(id);
+    const refsDir = this.getReferencesDir(id);
+    const manifestPath = this.getProjectManifestPath(id);
+    const legacyPath = this.getProjectPath(id);
+
+    await mkdir(chaptersDir, { recursive: true });
+    await mkdir(refsDir, { recursive: true });
+
     const updated: ProjectData = {
       ...project,
       updatedAt: new Date().toISOString(),
     };
-    this.writeAtomicJson(filePath, updated);
-    return this.summarize(updated);
+
+    const prevChCache = this.chapterCache.get(id) ?? new Map<string, string>();
+    const nextChCache = new Map<string, string>();
+    const activeChFiles = new Set<string>();
+    const writeTasks: Promise<void>[] = [];
+
+    for (const ch of updated.chapters) {
+      const safeId = toSafeFileId(ch.id);
+      const fileName = `${safeId}.json`;
+      activeChFiles.add(fileName);
+      const serialized = JSON.stringify(ch);
+      const targetPath = join(chaptersDir, fileName);
+      if (prevChCache.get(ch.id) !== serialized || !existsSync(targetPath)) {
+        writeTasks.push(this.writeAtomicStringAsync(targetPath, serialized));
+      }
+      nextChCache.set(ch.id, serialized);
+    }
+
+    const prevRefCache = this.referenceCache.get(id) ?? new Map<string, string>();
+    const nextRefCache = new Map<string, string>();
+    const activeRefFiles = new Set<string>();
+
+    for (const ref of updated.references) {
+      const safeId = toSafeFileId(ref.id);
+      const fileName = `${safeId}.json`;
+      activeRefFiles.add(fileName);
+      const serialized = JSON.stringify(ref);
+      const targetPath = join(refsDir, fileName);
+      if (prevRefCache.get(ref.id) !== serialized || !existsSync(targetPath)) {
+        writeTasks.push(this.writeAtomicStringAsync(targetPath, serialized));
+      }
+      nextRefCache.set(ref.id, serialized);
+    }
+
+    if (writeTasks.length > 0) {
+      await Promise.all(writeTasks);
+    }
+
+    const cleanupTasks: Promise<void>[] = [];
+    for (const fileName of await readdir(chaptersDir)) {
+      if (fileName.endsWith('.json') && !activeChFiles.has(fileName)) {
+        cleanupTasks.push(unlink(join(chaptersDir, fileName)).catch(() => undefined));
+      }
+    }
+    for (const fileName of await readdir(refsDir)) {
+      if (fileName.endsWith('.json') && !activeRefFiles.has(fileName)) {
+        cleanupTasks.push(unlink(join(refsDir, fileName)).catch(() => undefined));
+      }
+    }
+    if (cleanupTasks.length > 0) {
+      await Promise.all(cleanupTasks);
+    }
+
+    const { manifest, summary } = this.buildManifest(updated);
+    await this.writeAtomicStringAsync(manifestPath, JSON.stringify(manifest, null, 2));
+    this.chapterCache.set(id, nextChCache);
+    this.referenceCache.set(id, nextRefCache);
+
+    if (existsSync(manifestPath) && existsSync(legacyPath)) {
+      await unlink(legacyPath).catch(() => undefined);
+    }
+
+    return summary;
   }
 
   deleteProject(id: string): void {
-    const filePath = this.getProjectPath(id);
-    if (existsSync(filePath)) {
-      unlinkSync(filePath);
+    const projectDir = this.getProjectDir(id);
+    if (existsSync(projectDir)) {
+      rmSync(projectDir, { recursive: true, force: true });
     }
+    const legacyPath = this.getProjectPath(id);
+    if (existsSync(legacyPath)) {
+      unlinkSync(legacyPath);
+    }
+    this.chapterCache.delete(id);
+    this.referenceCache.delete(id);
   }
 
   readTextFileFromPath(filePath: string): { fileName: string; title: string; content: string } {

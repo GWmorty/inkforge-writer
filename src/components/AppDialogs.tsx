@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react';
 import type { ProjectData } from '../types/models';
 import { BookWizardModal } from './BookWizard/BookWizardModal';
 import { ExportDialog } from './ExportDialog';
+import { FindReplaceDialog } from './FindReplaceDialog';
 import { ProjectDialog } from './ProjectDialog';
 import { SettingsCenterDialog } from './SettingsCenterDialog';
 import { SnapshotDialog } from './SnapshotDialog';
@@ -20,6 +21,9 @@ export interface AppDialogsProps {
   settingsCenter: ComponentProps<typeof SettingsCenterDialog>;
   snapshot: ComponentProps<typeof SnapshotDialog>;
   trash: ComponentProps<typeof TrashDialog>;
+  findReplace?: Omit<ComponentProps<typeof FindReplaceDialog>, 'project'> & {
+    project: ProjectData | null;
+  };
 }
 
 export function AppDialogs({
@@ -30,6 +34,7 @@ export function AppDialogs({
   settingsCenter,
   snapshot,
   trash,
+  findReplace,
 }: AppDialogsProps) {
   return (
     <>
@@ -40,6 +45,9 @@ export function AppDialogs({
       )}
       {exportDialog.project && (
         <ExportDialog {...(exportDialog as ComponentProps<typeof ExportDialog>)} />
+      )}
+      {findReplace?.project && (
+        <FindReplaceDialog {...(findReplace as ComponentProps<typeof FindReplaceDialog>)} />
       )}
       <SettingsCenterDialog {...settingsCenter} />
       <SnapshotDialog {...snapshot} />

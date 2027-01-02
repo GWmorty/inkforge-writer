@@ -1,6 +1,7 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { History, Plus, RotateCcw, Trash2 } from 'lucide-react';
 import type { Chapter, ChapterSnapshot } from '../types/models';
+import { collapseEqualLines, computeLineDiff } from '../utils/textDiff';
 import { ModalDialog } from './ModalDialog';
 
 interface SnapshotDialogProps {
@@ -30,6 +31,8 @@ export function SnapshotDialog({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
+  const [viewMode, setViewMode] = useState<'preview' | 'diff'>('diff');
+  const [onlyDiff, setOnlyDiff] = useState(true);
 
   useEffect(() => {
     if (!open || !chapter || !window.inkforge) return;
@@ -47,6 +50,16 @@ export function SnapshotDialog({
 
   const activeSnap =
     snapshots.find((s) => s.id === selectedId) ?? snapshots[0] ?? null;
+
+  const diffSummary = useMemo(() => {
+    if (!activeSnap || !chapter) return { lines: [], added: 0, removed: 0 };
+    return computeLineDiff(chapter.content ?? '', activeSnap.content ?? '');
+  }, [activeSnap, chapter]);
+
+  const displayDiffItems = useMemo(() => {
+    if (!onlyDiff) return diffSummary.lines;
+    return collapseEqualLines(diffSummary.lines, 2);
+  }, [diffSummary, onlyDiff]);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -146,22 +159,83 @@ export function SnapshotDialog({
           {activeSnap && (
             <div className="snapshot-preview-col">
               <div className="snapshot-preview-head">
-                <span>预览（{activeSnap.wordCount.toLocaleString()} 字）</span>
-                <button
-                  type="button"
-                  className="btn-primary-sm"
-                  onClick={() => {
-                    onRestoreContent(activeSnap.content, activeSnap.note);
-                    onClose();
-                  }}
-                >
-                  <RotateCcw size={12} />
-                  <span>恢复此版本</span>
-                </button>
+                <div className="snapshot-view-tabs">
+                  <button
+                    type="button"
+                    className={`snapshot-view-tab ${viewMode === 'diff' ? 'active' : ''}`}
+                    onClick={() => setViewMode('diff')}
+                  >
+                    <span>与当前正文对比</span>
+                    <span className="snapshot-diff-badge">
+                      <em className="is-add">+{diffSummary.added}</em>
+                      <em className="is-del">-{diffSummary.removed}</em>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`snapshot-view-tab ${viewMode === 'preview' ? 'active' : ''}`}
+                    onClick={() => setViewMode('preview')}
+                  >
+                    <span>预览原文（{activeSnap.wordCount.toLocaleString()} 字）</span>
+                  </button>
+                </div>
+                <div className="snapshot-preview-actions">
+                  {viewMode === 'diff' && (
+                    <label className="snapshot-only-diff-toggle">
+                      <input
+                        type="checkbox"
+                        checked={onlyDiff}
+                        onChange={(e) => setOnlyDiff(e.target.checked)}
+                      />
+                      <span>只看差异</span>
+                    </label>
+                  )}
+                  <button
+                    type="button"
+                    className="btn-primary-sm"
+                    onClick={() => {
+                      onRestoreContent(activeSnap.content, activeSnap.note);
+                      onClose();
+                    }}
+                  >
+                    <RotateCcw size={12} />
+                    <span>恢复此版本</span>
+                  </button>
+                </div>
               </div>
-              <pre className="snapshot-preview-body">
-                {activeSnap.content || '（该版本正文为空）'}
-              </pre>
+              {viewMode === 'preview' ? (
+                <pre className="snapshot-preview-body">
+                  {activeSnap.content || '（该版本正文为空）'}
+                </pre>
+              ) : diffSummary.added === 0 && diffSummary.removed === 0 ? (
+                <div className="snapshot-diff-empty">
+                  该快照与当前正文完全一致，没有任何差异。
+                </div>
+              ) : (
+                <div className="snapshot-diff-view" role="region" aria-label="快照差异对比">
+                  {displayDiffItems.map((item, idx) => {
+                    if (item.type === 'skip') {
+                      return (
+                        <div key={`skip-${idx}`} className="snapshot-diff-skip">
+                          ⋯ 已折叠 {item.count} 行相同内容 ⋯
+                        </div>
+                      );
+                    }
+                    const sign = item.type === 'add' ? '+' : item.type === 'del' ? '-' : ' ';
+                    const lineNum =
+                      item.type === 'add'
+                        ? item.newLine ?? ''
+                        : item.oldLine ?? '';
+                    return (
+                      <div key={`line-${idx}`} className={`snapshot-diff-line is-${item.type}`}>
+                        <span className="snapshot-diff-ln">{lineNum}</span>
+                        <span className="snapshot-diff-sign">{sign}</span>
+                        <span className="snapshot-diff-text">{item.text || ' '}</span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
         </div>
