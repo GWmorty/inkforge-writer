@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Copy, Plus, RotateCcw, Trash2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Check, Copy, Download, Plus, RotateCcw, Trash2, Upload } from 'lucide-react';
 import {
   PROMPT_GROUP_LABELS,
   PROMPT_TEMPLATE_VARS,
@@ -9,12 +9,22 @@ import {
   type PromptPresetGroup,
   type WritingActionKind,
 } from '../types/prompts';
+import {
+  decodePromptFileBytes,
+  downloadPromptJson,
+  parseImportedPromptFile,
+  serializePromptPack,
+  type DefaultPromptsByAction,
+} from '../utils/promptIO';
 import { AutoResizeTextarea } from './AutoResizeTextarea';
 import { ModalDialog } from './ModalDialog';
 
 interface PromptManagerDialogProps {
   open: boolean;
   presets: PromptPreset[];
+  defaultPromptsByAction?: DefaultPromptsByAction;
+  onChangeDefaultPrompt?: (action: WritingActionKind, presetId: string | null) => void;
+  onShowToast?: (msg: string) => void;
   embedded?: boolean;
   onClose: () => void;
   onSavePresets: (next: PromptPreset[]) => Promise<void>;
@@ -26,6 +36,13 @@ const ACTION_OPTIONS: WritingActionKind[] = [
   'expand',
   'rewrite',
   'outline',
+  'custom',
+];
+
+const DEFAULT_ASSIGNABLE_ACTIONS: WritingActionKind[] = [
+  'continue',
+  'expand',
+  'rewrite',
   'custom',
 ];
 
@@ -47,6 +64,9 @@ function extractTemplatePlaceholders(text: string): string[] {
 export function PromptManagerDialog({
   open,
   presets,
+  defaultPromptsByAction = {},
+  onChangeDefaultPrompt,
+  onShowToast,
   embedded = false,
   onClose,
   onSavePresets,
@@ -56,6 +76,7 @@ export function PromptManagerDialog({
   const [groupFilter, setGroupFilter] = useState<'all' | PromptPresetGroup>('all');
   const [selectedId, setSelectedId] = useState<string>(presets[0]?.id ?? '');
   const [saving, setSaving] = useState(false);
+  const importInputRef = useRef<HTMLInputElement>(null);
 
   const defaultPresetMap = useMemo(
     () => new Map(createDefaultPromptPresets().map((p) => [p.id, p])),
@@ -70,6 +91,11 @@ export function PromptManagerDialog({
       );
     }
   }, [open, presets]);
+
+  const writingPresets = useMemo(
+    () => draft.filter((p) => !p.group || p.group === 'writing'),
+    [draft]
+  );
 
   const visiblePresets = useMemo(() => {
     if (groupFilter === 'all') return draft;
@@ -90,6 +116,12 @@ export function PromptManagerDialog({
       (activePreset.systemPrompt !== activeDefault.systemPrompt ||
         activePreset.userPromptTemplate !== activeDefault.userPromptTemplate ||
         (activePreset.temperature ?? 0.85) !== (activeDefault.temperature ?? 0.85))
+  );
+
+  const isActiveDefaultForItsAction = Boolean(
+    activePreset &&
+      (activePreset.group ?? 'writing') === 'writing' &&
+      defaultPromptsByAction[activePreset.action] === activePreset.id
   );
 
   const activePlaceholders = useMemo(() => {
@@ -144,9 +176,80 @@ export function PromptManagerDialog({
 
   const handleDelete = () => {
     if (!activePreset || draft.length <= 1 || activePreset.builtIn) return;
-    const remaining = draft.filter((p) => p.id !== activePreset.id);
+    const removedId = activePreset.id;
+    const remaining = draft.filter((p) => p.id !== removedId);
     setDraft(remaining);
     setSelectedId(remaining[0]?.id ?? '');
+    if (onChangeDefaultPrompt) {
+      for (const act of ACTION_OPTIONS) {
+        if (defaultPromptsByAction[act] === removedId) {
+          onChangeDefaultPrompt(act, null);
+        }
+      }
+    }
+  };
+
+  const handleImportFiles = async (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    const existingIds = new Set(draft.map((p) => p.id));
+    const imported: PromptPreset[] = [];
+    const errors: string[] = [];
+
+    for (const file of files) {
+      try {
+        const bytes = await file.arrayBuffer();
+        const text = decodePromptFileBytes(bytes);
+        const list = parseImportedPromptFile(file.name, text, existingIds);
+        for (const item of list) {
+          existingIds.add(item.id);
+          imported.push(item);
+        }
+      } catch (err) {
+        errors.push(`${file.name}：${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+
+    if (imported.length > 0) {
+      const next = [...draft, ...imported];
+      setDraft(next);
+      setGroupFilter('all');
+      setSelectedId(imported[0].id);
+      await onSavePresets(next);
+      onShowToast?.(
+        `已导入并保存 ${imported.length} 个模板${errors.length ? `（跳过 ${errors.length} 个：${errors[0]}）` : ''}`
+      );
+    } else if (errors.length > 0) {
+      onShowToast?.(`导入失败：${errors[0]}`);
+    }
+  };
+
+  const handleExportAll = () => {
+    const json = serializePromptPack(draft);
+    downloadPromptJson(`墨枢提示词模板包-${draft.length}套`, json);
+    onShowToast?.(`已导出 ${draft.length} 个提示词模板为 JSON`);
+  };
+
+  const handleExportSingle = () => {
+    if (!activePreset) return;
+    const json = serializePromptPack([activePreset]);
+    downloadPromptJson(`墨枢模板-${activePreset.name}`, json);
+    onShowToast?.(`已导出模板「${activePreset.name}」`);
+  };
+
+  const handleSetAsDefaultForAction = async () => {
+    if (!activePreset || !onChangeDefaultPrompt) return;
+    if ((activePreset.group ?? 'writing') !== 'writing') return;
+    // 确保刚新建/未保存的模板也立即落盘
+    const existsSaved = presets.some((p) => p.id === activePreset.id);
+    if (!existsSaved) {
+      await onSavePresets(draft);
+    }
+    if (isActiveDefaultForItsAction) {
+      onChangeDefaultPrompt(activePreset.action, null);
+    } else {
+      onChangeDefaultPrompt(activePreset.action, activePreset.id);
+    }
   };
 
   const handleResetSingle = () => {
@@ -172,6 +275,11 @@ export function PromptManagerDialog({
     const restored = await onResetDefaults();
     setDraft(restored);
     setSelectedId(restored[0]?.id ?? '');
+    if (onChangeDefaultPrompt) {
+      for (const act of ACTION_OPTIONS) {
+        onChangeDefaultPrompt(act, null);
+      }
+    }
   };
 
   const handleSave = async () => {
@@ -200,6 +308,53 @@ export function PromptManagerDialog({
 
   const mainContent = (
     <div className="prompt-mgr-shell">
+      <input
+        ref={importInputRef}
+        type="file"
+        accept=".json,.md,.markdown,.txt"
+        multiple
+        style={{ display: 'none' }}
+        onChange={(e) => {
+          void handleImportFiles(e.currentTarget.files);
+          e.currentTarget.value = '';
+        }}
+      />
+
+      {onChangeDefaultPrompt && (
+        <div className="prompt-task-defaults">
+          <div className="prompt-task-defaults-head">
+            <strong>分任务默认写作模板（自动同步至「AI 创作」与「本章写作」）</strong>
+            <span>不同任务各用专属模板；下方切完立即生效</span>
+          </div>
+          <div className="prompt-task-defaults-grid">
+            {DEFAULT_ASSIGNABLE_ACTIONS.map((act) => {
+              const options = writingPresets.filter((p) => p.action === act);
+              const allOpts = options.length > 0 ? options : writingPresets;
+              const currentId = defaultPromptsByAction[act] ?? '';
+              return (
+                <label key={act} className="prompt-task-default-item">
+                  <span>{WRITING_ACTION_LABELS[act]}</span>
+                  <select
+                    className="text-input-sm"
+                    value={allOpts.some((p) => p.id === currentId) ? currentId : ''}
+                    onChange={(e) =>
+                      onChangeDefaultPrompt(act, e.target.value || null)
+                    }
+                  >
+                    <option value="">智能默认（按作品类型匹配）</option>
+                    {allOpts.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       <div className="filter-pill-row prompt-group-filter-bar">
         {GROUP_TABS.map((gt) => {
           const count =
@@ -229,6 +384,27 @@ export function PromptManagerDialog({
             </button>
           </div>
 
+          <div className="prompt-io-row">
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              onClick={() => importInputRef.current?.click()}
+              title="支持导入 JSON 模板包、单条 JSON、Markdown 或 TXT 提示词文件"
+            >
+              <Upload size={12} />
+              <span>导入</span>
+            </button>
+            <button
+              type="button"
+              className="btn-secondary-sm"
+              onClick={handleExportAll}
+              title="将全部模板导出为 JSON 文件（方便备份与分享）"
+            >
+              <Download size={12} />
+              <span>导出全部</span>
+            </button>
+          </div>
+
           <div className="profile-list">
             {visiblePresets.map((preset) => {
               const grp = preset.group ?? 'writing';
@@ -239,6 +415,8 @@ export function PromptManagerDialog({
                     preset.userPromptTemplate !== def.userPromptTemplate ||
                     (preset.temperature ?? 0.85) !== (def.temperature ?? 0.85))
               );
+              const isAssignedDefault =
+                grp === 'writing' && defaultPromptsByAction[preset.action] === preset.id;
               return (
                 <button
                   key={preset.id}
@@ -251,11 +429,16 @@ export function PromptManagerDialog({
                   </div>
                   <div className="profile-item-badges">
                     <span className="role-tag role-default">
-                      {PROMPT_GROUP_LABELS[grp]}
+                      {grp === 'writing'
+                        ? WRITING_ACTION_LABELS[preset.action]
+                        : PROMPT_GROUP_LABELS[grp]}
                     </span>
+                    {isAssignedDefault && (
+                      <span className="role-tag role-active-default">默认</span>
+                    )}
                     {preset.builtIn && (
                       <span className="role-tag role-local">
-                        {dirty ? '内置·已修改' : '内置可改'}
+                        {dirty ? '内置·已改' : '内置'}
                       </span>
                     )}
                   </div>
@@ -313,7 +496,7 @@ export function PromptManagerDialog({
                       id="preset-action"
                       type="text"
                       className="text-input"
-                      value={PROMPT_GROUP_LABELS[activePreset.group ?? 'writing']}
+                      value={`${PROMPT_GROUP_LABELS[activePreset.group ?? 'writing']}（固定流程自动调用）`}
                       readOnly
                     />
                   )}
@@ -408,6 +591,24 @@ export function PromptManagerDialog({
               </div>
 
               <div className="test-bar">
+                {onChangeDefaultPrompt && (activePreset.group ?? 'writing') === 'writing' && (
+                  <button
+                    type="button"
+                    className={isActiveDefaultForItsAction ? 'btn-primary-sm' : 'btn-secondary'}
+                    onClick={() => void handleSetAsDefaultForAction()}
+                  >
+                    <Check size={13} />
+                    <span>
+                      {isActiveDefaultForItsAction
+                        ? `已是「${WRITING_ACTION_LABELS[activePreset.action]}」默认`
+                        : `设为「${WRITING_ACTION_LABELS[activePreset.action]}」默认`}
+                    </span>
+                  </button>
+                )}
+                <button type="button" className="btn-secondary" onClick={handleExportSingle}>
+                  <Download size={13} />
+                  <span>导出此模板</span>
+                </button>
                 {activeDefault && (
                   <button
                     type="button"

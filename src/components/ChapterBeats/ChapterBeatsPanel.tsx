@@ -35,6 +35,7 @@ import {
 } from '../../types/bookCreation';
 import type { Chapter, OutlineBeat, ProjectData } from '../../types/models';
 import type { PromptPreset } from '../../types/prompts';
+import type { DefaultPromptsByAction } from '../../utils/promptIO';
 import {
   BOOK_CREATION_PROMPT_IDS,
   PROSE_EXAMPLES,
@@ -79,6 +80,8 @@ interface ChapterBeatsPanelProps {
   chapter: Chapter | null;
   aiSettings: AiSettings;
   presets: PromptPreset[];
+  defaultPromptsByAction?: DefaultPromptsByAction;
+  onOpenPromptManager?: () => void;
   batchModalRequestNonce?: number;
   outlineTabRequestNonce?: number;
   onUpdateBible: (nextBible: BookBible) => void;
@@ -109,6 +112,8 @@ export function ChapterBeatsPanel({
   chapter,
   aiSettings,
   presets,
+  defaultPromptsByAction,
+  onOpenPromptManager,
   batchModalRequestNonce = 0,
   outlineTabRequestNonce = 0,
   onUpdateBible,
@@ -237,6 +242,18 @@ export function ChapterBeatsPanel({
   const [showRewriteBox, setShowRewriteBox] = useState(false);
   const [charPickerOpen, setCharPickerOpen] = useState(false);
   const [charSearch, setCharSearch] = useState('');
+  const writingPresets = useMemo(
+    () => presets.filter((p) => !p.group || p.group === 'writing'),
+    [presets]
+  );
+  const defaultChapterPresetId =
+    defaultPromptsByAction?.expand ?? defaultPromptsByAction?.continue ?? '';
+  const [manualWritePresetId, setManualWritePresetId] = useState<string | null>(null);
+  const activeWritePresetId = manualWritePresetId ?? defaultChapterPresetId;
+  const activeWritePreset = useMemo(() => {
+    if (!activeWritePresetId || activeWritePresetId === '__none__') return null;
+    return writingPresets.find((p) => p.id === activeWritePresetId) ?? null;
+  }, [activeWritePresetId, writingPresets]);
 
   const [localTask, setBusyTask] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -597,6 +614,7 @@ export function ChapterBeatsPanel({
             stageDirective: `${mergedDirective}${retryExtra}`.trim() || undefined,
             beatsOverride: params.actBeats,
             stageTargetWords: params.actWords,
+            extraWritingPreset: activeWritePreset,
           });
 
           let lastUiFlushAt = 0;
@@ -1458,6 +1476,34 @@ export function ChapterBeatsPanel({
                   </button>
                 ))}
               </div>
+            </div>
+
+            <div className="beats-template-bar">
+              <span className="beats-template-label">写作模板</span>
+              <select
+                className="text-input-sm"
+                value={activeWritePreset?.id ?? '__none__'}
+                onChange={(e) => setManualWritePresetId(e.target.value)}
+                aria-label="选择本章写作叠加模板"
+              >
+                <option value="__none__">仅简报内置规则（不额外叠加）</option>
+                {writingPresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                    {defaultChapterPresetId === p.id ? '（默认）' : ''}
+                  </option>
+                ))}
+              </select>
+              {onOpenPromptManager && (
+                <button
+                  type="button"
+                  className="btn-ghost-sm"
+                  onClick={onOpenPromptManager}
+                  title="前往设置中心管理、导入/导出提示词模板"
+                >
+                  管理
+                </button>
+              )}
             </div>
 
             <div className="beats-generate-grid">

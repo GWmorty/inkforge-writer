@@ -11,7 +11,8 @@ import {
 } from 'lucide-react';
 import type { AiSettings } from '../types/ai';
 import type { Chapter, ProjectData, StyleGuardConfig } from '../types/models';
-import type { PromptPreset } from '../types/prompts';
+import type { PromptPreset, WritingActionKind } from '../types/prompts';
+import type { DefaultPromptsByAction } from '../utils/promptIO';
 import {
   getRunningTaskCount,
   subscribeBackgroundJobs,
@@ -46,6 +47,8 @@ interface SettingsCenterDialogProps {
   onSaveStyleGuard: (next: StyleGuardConfig) => void;
   // Prompts
   presets: PromptPreset[];
+  defaultPromptsByAction?: DefaultPromptsByAction;
+  onChangeDefaultPrompt?: (action: WritingActionKind, presetId: string | null) => void;
   onSavePresets: (next: PromptPreset[]) => Promise<void>;
   onResetDefaultPrompts: () => Promise<PromptPreset[]>;
   // Appearance
@@ -126,6 +129,8 @@ export function SettingsCenterDialog({
   activeChapter,
   onSaveStyleGuard,
   presets,
+  defaultPromptsByAction,
+  onChangeDefaultPrompt,
   onSavePresets,
   onResetDefaultPrompts,
   theme,
@@ -208,6 +213,9 @@ export function SettingsCenterDialog({
               open={open}
               embedded
               presets={presets}
+              defaultPromptsByAction={defaultPromptsByAction}
+              onChangeDefaultPrompt={onChangeDefaultPrompt}
+              onShowToast={onShowToast}
               onClose={onClose}
               onSavePresets={onSavePresets}
               onResetDefaults={onResetDefaultPrompts}

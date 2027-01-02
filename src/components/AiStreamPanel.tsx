@@ -40,6 +40,7 @@ import {
   type PromptPreset,
   type WritingActionKind,
 } from '../types/prompts';
+import type { DefaultPromptsByAction } from '../utils/promptIO';
 import {
   buildDeslopParagraphPolishMessages,
   resolveStyleGuard,
@@ -88,6 +89,7 @@ interface AiStreamPanelProps {
   chapter: Chapter | null;
   aiSettings: AiSettings;
   presets: PromptPreset[];
+  defaultPromptsByAction?: DefaultPromptsByAction;
   selection: EditorSelection | null;
   cursorOffset: number;
   pendingTrigger: PendingAiTrigger | null;
@@ -255,6 +257,7 @@ export function AiStreamPanel({
   chapter,
   aiSettings,
   presets,
+  defaultPromptsByAction,
   selection,
   cursorOffset,
   pendingTrigger,
@@ -538,9 +541,26 @@ export function AiStreamPanel({
     return filtered.length > 0 ? filtered : writingPresets;
   }, [writingPresets, action]);
 
+  const activeDefaultForAction = defaultPromptsByAction?.[action] ?? '';
+  const lastAppliedDefaultRef = useRef<string>('');
+  useEffect(() => {
+    const key = `${action}:${activeDefaultForAction}`;
+    if (lastAppliedDefaultRef.current === key) return;
+    lastAppliedDefaultRef.current = key;
+    if (activeDefaultForAction && presets.some((p) => p.id === activeDefaultForAction)) {
+      setSelectedPresetId(activeDefaultForAction);
+    } else {
+      setSelectedPresetId('');
+    }
+  }, [action, activeDefaultForAction, presets]);
+
   const activePromptPreset = useMemo(() => {
     const found = matchingPresets.find((p) => p.id === selectedPresetId);
     if (found) return found;
+    if (activeDefaultForAction) {
+      const defPreset = matchingPresets.find((p) => p.id === activeDefaultForAction);
+      if (defPreset) return defPreset;
+    }
     if (action === 'continue' && project.kind === 'fanfic') {
       const fanficPreset = matchingPresets.find((p) => p.id === 'preset-fanfic-continue');
       if (fanficPreset) return fanficPreset;
@@ -550,7 +570,7 @@ export function AiStreamPanel({
       if (artPreset) return artPreset;
     }
     return matchingPresets[0] ?? presets[0] ?? null;
-  }, [matchingPresets, presets, selectedPresetId, action, project.kind]);
+  }, [matchingPresets, presets, selectedPresetId, activeDefaultForAction, action, project.kind]);
 
   useEffect(() => {
     if (activePromptPreset && activePromptPreset.id !== selectedPresetId) {
@@ -1916,6 +1936,32 @@ ${after.slice(0, 300)}`,
           </span>
         </div>
 
+        <div className="ai-visible-preset-bar">
+          <span className="ai-visible-preset-label">当前模板</span>
+          <select
+            className="text-input-sm"
+            value={activePromptPreset?.id ?? ''}
+            onChange={(e) => setSelectedPresetId(e.target.value)}
+            aria-label="选择提示词模板"
+          >
+            {matchingPresets.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.name}
+                {defaultPromptsByAction?.[action] === p.id ? '（默认）' : ''}
+              </option>
+            ))}
+          </select>
+          <button
+            type="button"
+            className="btn-ghost-sm"
+            onClick={onOpenPromptManager}
+            title="管理、导入/导出与分任务配置默认提示词模板"
+          >
+            <FileEdit size={12} />
+            <span>管理</span>
+          </button>
+        </div>
+
         <button
           type="button"
           className="ai-advanced-toggle"
@@ -1964,30 +2010,6 @@ ${after.slice(0, 300)}`,
             </div>
 
             <div className="preset-selector-box">
-              <div className="preset-selector-row">
-                <select
-                  className="text-input-sm"
-                  value={activePromptPreset?.id ?? ''}
-                  onChange={(e) => setSelectedPresetId(e.target.value)}
-                  aria-label="选择提示词模板"
-                >
-                  {matchingPresets.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.name}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="icon-btn-xs"
-                  onClick={onOpenPromptManager}
-                  title="编辑自定义 Prompt 模板"
-                  aria-label="编辑自定义 Prompt 模板"
-                >
-                  <FileEdit size={13} />
-                </button>
-              </div>
-
               <div className="context-controls">
                 <label className="check-chip">
                   <input

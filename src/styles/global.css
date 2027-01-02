@@ -9117,3 +9117,93 @@ textarea {
   border-color: rgba(214, 69, 69, 0.45);
   background: rgba(214, 69, 69, 0.12);
 }
+
+/* Prompt Template Per-Task Defaults, Import/Export & Visible Selectors */
+.prompt-task-defaults {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+}
+
+.prompt-task-defaults-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.prompt-task-defaults-head strong {
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+
+.prompt-task-defaults-head span {
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.prompt-task-defaults-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 12px;
+}
+
+.prompt-task-default-item {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.prompt-io-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.role-active-default {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid var(--accent);
+}
+
+.ai-visible-preset-bar,
+.beats-template-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+}
+
+.ai-visible-preset-label,
+.beats-template-label {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.ai-visible-preset-bar select,
+.beats-template-bar select {
+  flex: 1;
+  min-width: 0;
+}
+
+@media (max-width: 720px) {
+  .prompt-task-defaults-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

@@ -653,6 +653,7 @@ export interface BuildBriefWriteOptions {
   stageDirective?: string;
   beatsOverride?: string[];
   stageTargetWords?: number;
+  extraWritingPreset?: PromptPreset | null;
 }
 
 export function buildWritingBriefMessages(options: BuildBriefWriteOptions): {
@@ -798,6 +799,9 @@ export function buildWritingBriefMessages(options: BuildBriefWriteOptions): {
   );
   if (platformGuidance && bible.profile.platform === 'custom') {
     systemContent = `${systemContent}\n\n${platformGuidance}`;
+  }
+  if (options.extraWritingPreset?.systemPrompt?.trim()) {
+    systemContent = `${systemContent}\n\n【当前选定写作模板 · ${options.extraWritingPreset.name}（风格与叙事要求）】\n${options.extraWritingPreset.systemPrompt.trim()}`;
   }
   const antiAiBlock = buildAntiAiPromptBlock(project, resolveStyleGuard(project));
   if (antiAiBlock) {

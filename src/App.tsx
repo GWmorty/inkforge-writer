@@ -44,6 +44,11 @@ import {
   type WritingActionKind,
 } from './types/prompts';
 import {
+  readDefaultPromptsByAction,
+  saveDefaultPromptsByAction,
+  type DefaultPromptsByAction,
+} from './utils/promptIO';
+import {
   countTextWords, type Chapter, type CharacterRelation, type CharacterStateMilestone,
   type ForeshadowItem, type GuidanceRule, type LoreEntry, type OutlineBeat, type ProjectData,
   type ReferenceText, type StoryArcNode, type StoryBrief, type StyleGuardConfig, type Volume,
@@ -177,6 +182,23 @@ export default function App() {
   const [settingsTab, setSettingsTab] = useState<SettingsCenterTab>('models');
   const [promptPresets, setPromptPresets] = useState<PromptPreset[]>(() =>
     createDefaultPromptPresets()
+  );
+  const [defaultPromptsByAction, setDefaultPromptsByAction] = useState<DefaultPromptsByAction>(
+    () => readDefaultPromptsByAction()
+  );
+
+  const handleChangeDefaultPrompt = useCallback(
+    (action: WritingActionKind, presetId: string | null) => {
+      setDefaultPromptsByAction((prev) => {
+        const next: DefaultPromptsByAction = { ...prev };
+        if (presetId) next[action] = presetId;
+        else delete next[action];
+        saveDefaultPromptsByAction(next);
+        return next;
+      });
+      showToast(presetId ? '已更新该任务的默认写作模板' : '已恢复为智能默认模板');
+    },
+    []
   );
 
   const openSettingsCenter = useCallback((tab: SettingsCenterTab) => {
@@ -2179,6 +2201,8 @@ export default function App() {
             activeChapter: null,
             onSaveStyleGuard: handleSaveStyleGuard,
             presets: promptPresets,
+            defaultPromptsByAction: defaultPromptsByAction,
+            onChangeDefaultPrompt: handleChangeDefaultPrompt,
             onSavePresets: handleSavePrompts,
             onResetDefaultPrompts: handleResetDefaultPrompts,
             theme: theme,
@@ -2942,6 +2966,7 @@ export default function App() {
                 chapter={activeChapter}
                 aiSettings={aiSettings}
                 presets={promptPresets}
+                defaultPromptsByAction={defaultPromptsByAction}
                 selection={editorSelection}
                 cursorOffset={cursorOffset}
                 pendingTrigger={pendingAiTrigger}
@@ -2969,6 +2994,8 @@ export default function App() {
                   chapter={activeChapter}
                   aiSettings={aiSettings}
                   presets={promptPresets}
+                  defaultPromptsByAction={defaultPromptsByAction}
+                  onOpenPromptManager={() => openSettingsCenter('prompts')}
                   batchModalRequestNonce={batchModalRequestNonce}
                   outlineTabRequestNonce={outlineTabRequestNonce}
                   onUpdateBible={handleUpdateBookBible}
@@ -3136,6 +3163,8 @@ export default function App() {
           activeChapter: activeChapter,
           onSaveStyleGuard: handleSaveStyleGuard,
           presets: promptPresets,
+          defaultPromptsByAction: defaultPromptsByAction,
+          onChangeDefaultPrompt: handleChangeDefaultPrompt,
           onSavePresets: handleSavePrompts,
           onResetDefaultPrompts: handleResetDefaultPrompts,
           theme: theme,
