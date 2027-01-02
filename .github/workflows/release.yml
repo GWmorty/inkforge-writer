@@ -1,0 +1,93 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Check project persistence
+        run: npm run check:save
+
+      - name: Check profile snapshot
+        run: npm run check:snapshot
+
+      - name: Build and package Windows portable exe
+        run: npm run pack:win
+
+      - name: Generate SHA-256 checksums and release notes
+        id: meta
+        shell: pwsh
+        run: |
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+          $version = (Get-Content -Raw -LiteralPath 'package.json' | ConvertFrom-Json).version
+          $tag = if ("${{ github.ref_type }}" -eq "tag") { "${{ github.ref_name }}" } else { "v$version" }
+          $exe = Get-ChildItem -LiteralPath 'release' -Filter '*-便携版.exe' -File |
+            Sort-Object LastWriteTime -Descending |
+            Select-Object -First 1
+          if (-not $exe) {
+            throw 'Portable executable not found in release/'
+          }
+          $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $exe.FullName).Hash.ToLowerInvariant()
+          $sumsPath = Join-Path 'release' 'SHA256SUMS.txt'
+          "$hash  $($exe.Name)" | Set-Content -LiteralPath $sumsPath -Encoding utf8NoBOM
+
+          $notesPath = Join-Path 'release' 'RELEASE_NOTES.md'
+          @(
+            "## 墨枢写文助手 $tag (Windows x64 便携版)"
+            ""
+            "下载后可直接运行，无需安装。文件未做代码签名，可用 PowerShell 执行 ``Get-FileHash -Algorithm SHA256 文件路径`` 校验："
+            ""
+            "| 文件 | SHA-256 |"
+            "| --- | --- |"
+            "| ``$($exe.Name)`` | ``$hash`` |"
+            ""
+            "详细更新说明请查看 [CHANGELOG.md](https://github.com/${{ github.repository }}/blob/$tag/CHANGELOG.md)。"
+          ) | Set-Content -LiteralPath $notesPath -Encoding utf8NoBOM
+
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "exe_path=$($exe.FullName)" >> $env:GITHUB_OUTPUT
+          "sums_path=$sumsPath" >> $env:GITHUB_OUTPUT
+          "notes_path=$notesPath" >> $env:GITHUB_OUTPUT
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new()
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $exePath = "${{ steps.meta.outputs.exe_path }}"
+          $sumsPath = "${{ steps.meta.outputs.sums_path }}"
+          $notesPath = "${{ steps.meta.outputs.notes_path }}"
+
+          gh release view $tag *> $null
+          if ($LASTEXITCODE -eq 0) {
+            gh release upload $tag $exePath $sumsPath --clobber
+            gh release edit $tag --title "墨枢写文助手 $tag" --notes-file $notesPath
+          } else {
+            gh release create $tag $exePath $sumsPath --title "墨枢写文助手 $tag" --notes-file $notesPath
+          }
