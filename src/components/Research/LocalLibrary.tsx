@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { FilePlus2, Trash2, BookOpen, Pause } from 'lucide-react';
 import type { ModelProfile } from '../../types/ai';
+import type { PromptPreset } from '../../types/prompts';
 import type { Topic } from '../../types/research';
+import {
+  buildGlobalPreferenceBlock,
+  getPromptFlowCategory,
+  type DefaultPromptsByAction,
+  type GlobalWritingPreference,
+} from '../../utils/promptIO';
 import type { Ask } from './ResearchConfirm';
 import { cancelTask, getBackgroundJobsSnapshot, subscribeBackgroundJobs } from '../../utils/backgroundJobs';
 import {
@@ -9,8 +16,24 @@ import {
   removeReport, selectBooks, studyLibrary, subscribeLibrary, isImporting,
 } from '../../utils/research/localLibrary';
 
-export function LocalLibrary({ profile, configure, ask, launch }: {
-  profile: ModelProfile | null; configure: () => void; ask: Ask; launch: (topic: Topic) => void;
+export function LocalLibrary({
+  profile,
+  configure,
+  ask,
+  launch,
+  presets = [],
+  defaultPromptsByAction,
+  globalWritingPref,
+  onOpenPromptManager,
+}: {
+  profile: ModelProfile | null;
+  configure: () => void;
+  ask: Ask;
+  launch: (topic: Topic) => void;
+  presets?: PromptPreset[];
+  defaultPromptsByAction?: DefaultPromptsByAction;
+  globalWritingPref?: GlobalWritingPreference;
+  onOpenPromptManager?: () => void;
 }) {
   const { books, reports, mode } = useSyncExternalStore(subscribeLibrary, getLibrary);
   const jobs = useSyncExternalStore(subscribeBackgroundJobs, getBackgroundJobsSnapshot);
@@ -20,6 +43,15 @@ export function LocalLibrary({ profile, configure, ask, launch }: {
   const [message, setMessage] = useState('');
   const [direction, setDirection] = useState('');
   const [index, setIndex] = useState(0);
+  const [manualPresetId, setManualPresetId] = useState<string | null>(null);
+  const researchPresets = presets.filter((p) => getPromptFlowCategory(p) === 'research');
+  const defaultResearchId =
+    defaultPromptsByAction?.research ?? researchPresets[0]?.id ?? '';
+  const activePresetId = manualPresetId ?? defaultResearchId;
+  const activeResearchPreset =
+    activePresetId === '__none__'
+      ? null
+      : researchPresets.find((p) => p.id === activePresetId) ?? null;
   const input = useRef<HTMLInputElement>(null);
   const report = reports[index];
   const plan = estimate(direction, profile?.model ?? '');
@@ -46,7 +78,13 @@ export function LocalLibrary({ profile, configure, ask, launch }: {
         plan.calls + ' 次模型调用，格式异常可能再重试一次。使用云端模型会将材料发给对应服务商，可能产生费用。请确认有权使用这些材料。',
     }))) return;
     setIndex(0);
-    await studyLibrary(profile.id, profile.model, direction);
+    const extraPrompt = [
+      activeResearchPreset?.systemPrompt?.trim() ?? '',
+      buildGlobalPreferenceBlock(globalWritingPref, 'research').trim(),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+    await studyLibrary(profile.id, profile.model, direction, extraPrompt || undefined);
   });
   return (
     <div className="rs-layout rs-batch">
@@ -89,6 +127,37 @@ export function LocalLibrary({ profile, configure, ask, launch }: {
         <button aria-pressed={mode === 'sample'} disabled={busy} onClick={() => void perform(() => changeMode('sample'))}>快速取样</button>
         <button aria-pressed={mode === 'full'} disabled={busy} onClick={() => void perform(() => changeMode('full'))}>全文研读</button>
         <p>{mode === 'sample' ? '每本最多读 12,000 字，长文各取首、中、尾 4,000 字。' : '每 12,000 字读一段，逐段更新笔记。长篇可能产生较高费用。'}</p>
+        {researchPresets.length > 0 && (
+          <div className="flow-prompt-bar">
+            <span className="flow-prompt-label">研读视角</span>
+            <select
+              className="text-input-sm"
+              value={activeResearchPreset?.id ?? '__none__'}
+              disabled={busy}
+              onChange={(e) => setManualPresetId(e.target.value)}
+              aria-label="选择批量研读提示词模板"
+            >
+              <option value="__none__">仅内置研读规则</option>
+              {researchPresets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                  {defaultPromptsByAction?.research === p.id ? '（默认）' : ''}
+                </option>
+              ))}
+            </select>
+            {onOpenPromptManager && (
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                disabled={busy}
+                onClick={onOpenPromptManager}
+                title="管理研读提示词与全局创作偏好"
+              >
+                管理
+              </button>
+            )}
+          </div>
+        )}
         <textarea rows={4} value={direction} disabled={busy} maxLength={2000} aria-label="创作要求"
           placeholder="创作要求（可选），例如都市悬疑，重点研究章尾悬念，避免重生设定"
           onChange={e => setDirection(e.target.value)} />

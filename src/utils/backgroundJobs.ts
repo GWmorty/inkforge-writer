@@ -959,6 +959,7 @@ export async function startOutlinePlanJob(params: {
   beatCount: number;
   authorDirection: string;
   mode?: 'append' | 'replace_pending';
+  extraGuidance?: string;
   profileId?: string;
   applyPatch: ProjectPatchApplier;
 }): Promise<void> {
@@ -968,6 +969,7 @@ export async function startOutlinePlanJob(params: {
     beatCount,
     authorDirection,
     mode = 'append',
+    extraGuidance,
     profileId,
     applyPatch,
   } = params;
@@ -997,7 +999,14 @@ export async function startOutlinePlanJob(params: {
     const res = await runAiStreamOnce({
       profileId,
       profileSnapshotId: snapshotId,
-      messages: buildOutlinePlanMessages(project, startNum, beatCount, authorDirection, mode),
+      messages: buildOutlinePlanMessages(
+        project,
+        startNum,
+        beatCount,
+        authorDirection,
+        mode,
+        extraGuidance
+      ),
       temperature: 0.65,
       maxTokens: 4096,
       signal: controller.signal,

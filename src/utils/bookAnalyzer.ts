@@ -407,7 +407,8 @@ export function buildOutlinePlanMessages(
   startChapterNum: number,
   beatCount: number,
   authorDirection: string,
-  mode: 'append' | 'replace_pending' = 'append'
+  mode: 'append' | 'replace_pending' = 'append',
+  extraGuidance?: string
 ): ChatMessage[] {
   const briefBlock = project.storyBrief
     ? `【故事概览】${project.storyBrief.overview}\n【当前故事路径】${project.storyBrief.currentPath}\n【核心矛盾】${project.storyBrief.keyConflicts}`
@@ -449,7 +450,8 @@ export function buildOutlinePlanMessages(
     {
       role: 'system',
       content:
-        '你是专业中文网文剧情策划编辑。请严格承接当前最新进度，结合故事脉络、人物设定、未回收伏笔与作者方向，规划接下来连续若干章的清晰分章大纲。若作者给出了明确修改指令或后续走向，必须将其作为最高优先级核心主线逐章落实。每一章必须推进实质剧情，严禁原地踏步或重复已写章节；且每一章的 title 必须包含具体章名（例如“第41章 渡口伏杀”），严禁只写章号或留空；章节收尾请按真实叙事节奏自然落笔，无需每章都硬塞刻意悬念或章尾钩子，只在关键转折章顺势留白即可。\n必须严格输出合法 JSON：\n{\n  "beats": [\n    { "chapterNum": 41, "title": "第41章 渡口伏杀", "goal": "本章核心事件、人物互动、冲突推进与自然收尾（100-180字）" }\n  ]\n}',
+        '你是专业中文网文剧情策划编辑。请严格承接当前最新进度，结合故事脉络、人物设定、未回收伏笔与作者方向，规划接下来连续若干章的清晰分章大纲。若作者给出了明确修改指令或后续走向，必须将其作为最高优先级核心主线逐章落实。每一章必须推进实质剧情，严禁原地踏步或重复已写章节；且每一章的 title 必须包含具体章名（例如“第41章 渡口伏杀”），严禁只写章号或留空；章节收尾请按真实叙事节奏自然落笔，无需每章都硬塞刻意悬念或章尾钩子，只在关键转折章顺势留白即可。\n必须严格输出合法 JSON：\n{\n  "beats": [\n    { "chapterNum": 41, "title": "第41章 渡口伏杀", "goal": "本章核心事件、人物互动、冲突推进与自然收尾（100-180字）" }\n  ]\n}' +
+        (extraGuidance?.trim() ? `\n\n${extraGuidance.trim()}` : ''),
     },
     {
       role: 'user',

@@ -1,8 +1,85 @@
 import type { PromptPreset, PromptPresetGroup, WritingActionKind } from '../types/prompts';
 
-export type DefaultPromptsByAction = Partial<Record<WritingActionKind, string>>;
+export type PromptDefaultSlot = WritingActionKind | 'research';
+export type DefaultPromptsByAction = Partial<Record<PromptDefaultSlot, string>>;
 
 export const DEFAULT_PROMPTS_BY_ACTION_KEY = 'inkforge.defaultPromptsByAction';
+
+export type GlobalPrefTarget = 'research' | 'outline' | 'writing' | 'polish';
+
+export interface GlobalWritingPreference {
+  enabled: boolean;
+  text: string;
+  targets: Record<GlobalPrefTarget, boolean>;
+}
+
+export const GLOBAL_WRITING_PREF_KEY = 'inkforge.globalWritingPreference';
+
+export const DEFAULT_GLOBAL_WRITING_PREFERENCE: GlobalWritingPreference = {
+  enabled: false,
+  text: '',
+  targets: {
+    research: true,
+    outline: true,
+    writing: true,
+    polish: true,
+  },
+};
+
+export type PromptFlowCategory = 'research' | 'wizard' | 'writing' | 'polish' | 'system';
+
+export function getPromptFlowCategory(preset: PromptPreset): PromptFlowCategory {
+  if (preset.advancedSystem || preset.group === 'review') return 'system';
+  if (preset.group === 'research') return 'research';
+  if (preset.group === 'polish' || preset.action === 'rewrite') return 'polish';
+  if (preset.group === 'wizard' || preset.action === 'outline') return 'wizard';
+  return 'writing';
+}
+
+export function readGlobalWritingPreference(): GlobalWritingPreference {
+  try {
+    const raw = localStorage.getItem(GLOBAL_WRITING_PREF_KEY);
+    if (!raw) return { ...DEFAULT_GLOBAL_WRITING_PREFERENCE, targets: { ...DEFAULT_GLOBAL_WRITING_PREFERENCE.targets } };
+    const parsed = JSON.parse(raw) as Partial<GlobalWritingPreference> | null;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { ...DEFAULT_GLOBAL_WRITING_PREFERENCE, targets: { ...DEFAULT_GLOBAL_WRITING_PREFERENCE.targets } };
+    }
+    const rawTargets = (
+      parsed.targets && typeof parsed.targets === 'object' ? parsed.targets : {}
+    ) as Partial<Record<GlobalPrefTarget, unknown>>;
+    return {
+      enabled: Boolean(parsed.enabled),
+      text: typeof parsed.text === 'string' ? parsed.text : '',
+      targets: {
+        research: typeof rawTargets.research === 'boolean' ? rawTargets.research : true,
+        outline: typeof rawTargets.outline === 'boolean' ? rawTargets.outline : true,
+        writing: typeof rawTargets.writing === 'boolean' ? rawTargets.writing : true,
+        polish: typeof rawTargets.polish === 'boolean' ? rawTargets.polish : true,
+      },
+    };
+  } catch {
+    return { ...DEFAULT_GLOBAL_WRITING_PREFERENCE, targets: { ...DEFAULT_GLOBAL_WRITING_PREFERENCE.targets } };
+  }
+}
+
+export function saveGlobalWritingPreference(pref: GlobalWritingPreference): void {
+  try {
+    localStorage.setItem(GLOBAL_WRITING_PREF_KEY, JSON.stringify(pref));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function buildGlobalPreferenceBlock(
+  pref: GlobalWritingPreference | undefined,
+  target: GlobalPrefTarget
+): string {
+  if (!pref || !pref.enabled) return '';
+  const trimmed = pref.text.trim();
+  if (!trimmed) return '';
+  if (!pref.targets?.[target]) return '';
+  return `\n\n【作者全局创作偏好（请结合当前任务自然落实）】\n${trimmed}`;
+}
 
 export interface PromptPackPayload {
   format: 'inkforge-prompt-pack';
@@ -10,6 +87,15 @@ export interface PromptPackPayload {
   exportedAt: string;
   presets: PromptPreset[];
 }
+
+const VALID_DEFAULT_SLOTS = new Set<PromptDefaultSlot>([
+  'research',
+  'continue',
+  'expand',
+  'rewrite',
+  'outline',
+  'custom',
+]);
 
 const VALID_ACTIONS = new Set<WritingActionKind>([
   'continue',
@@ -20,8 +106,10 @@ const VALID_ACTIONS = new Set<WritingActionKind>([
 ]);
 
 const VALID_GROUPS = new Set<PromptPresetGroup>([
-  'writing',
+  'research',
   'wizard',
+  'writing',
+  'polish',
   'chapter_write',
   'review',
 ]);
@@ -49,10 +137,10 @@ export function readDefaultPromptsByAction(): DefaultPromptsByAction {
     const parsed = JSON.parse(raw) as unknown;
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
     const out: DefaultPromptsByAction = {};
-    for (const action of VALID_ACTIONS) {
-      const val = (parsed as Record<string, unknown>)[action];
+    for (const slot of VALID_DEFAULT_SLOTS) {
+      const val = (parsed as Record<string, unknown>)[slot];
       if (typeof val === 'string' && val.trim()) {
-        out[action] = val.trim();
+        out[slot] = val.trim();
       }
     }
     return out;

@@ -37,6 +37,17 @@ export interface AppInfo {
 
 contextBridge.exposeInMainWorld('inkforge', {
   research: (op: string, value?: unknown) => ipcRenderer.invoke('research:run', op, value),
+  localLibrary: {
+    loadIndex: (): Promise<unknown | null> => ipcRenderer.invoke('local-library:run', 'loadIndex'),
+    saveIndex: (index: unknown): Promise<void> =>
+      ipcRenderer.invoke('local-library:run', 'saveIndex', index).then(() => undefined),
+    putBook: (id: string, text: string): Promise<void> =>
+      ipcRenderer.invoke('local-library:run', 'putBook', id, text).then(() => undefined),
+    getBook: (id: string): Promise<string | null> =>
+      ipcRenderer.invoke('local-library:run', 'getBook', id),
+    deleteBook: (id: string): Promise<void> =>
+      ipcRenderer.invoke('local-library:run', 'deleteBook', id).then(() => undefined),
+  },
   getAppInfo: (): Promise<AppInfo> => ipcRenderer.invoke('app:getInfo'),
   setWindowTheme: (mode: 'dark' | 'light' | 'sepia'): Promise<{ ok: boolean }> =>
     ipcRenderer.invoke('window:setTheme', mode),

@@ -11,8 +11,12 @@ import {
 } from 'lucide-react';
 import type { AiSettings } from '../types/ai';
 import type { Chapter, ProjectData, StyleGuardConfig } from '../types/models';
-import type { PromptPreset, WritingActionKind } from '../types/prompts';
-import type { DefaultPromptsByAction } from '../utils/promptIO';
+import type { PromptPreset } from '../types/prompts';
+import type {
+  DefaultPromptsByAction,
+  GlobalWritingPreference,
+  PromptDefaultSlot,
+} from '../utils/promptIO';
 import {
   getRunningTaskCount,
   subscribeBackgroundJobs,
@@ -48,7 +52,9 @@ interface SettingsCenterDialogProps {
   // Prompts
   presets: PromptPreset[];
   defaultPromptsByAction?: DefaultPromptsByAction;
-  onChangeDefaultPrompt?: (action: WritingActionKind, presetId: string | null) => void;
+  onChangeDefaultPrompt?: (slot: PromptDefaultSlot, presetId: string | null) => void;
+  globalWritingPref?: GlobalWritingPreference;
+  onChangeGlobalWritingPref?: (next: GlobalWritingPreference, quiet?: boolean) => void;
   onSavePresets: (next: PromptPreset[]) => Promise<void>;
   onResetDefaultPrompts: () => Promise<PromptPreset[]>;
   // Appearance
@@ -131,6 +137,8 @@ export function SettingsCenterDialog({
   presets,
   defaultPromptsByAction,
   onChangeDefaultPrompt,
+  globalWritingPref,
+  onChangeGlobalWritingPref,
   onSavePresets,
   onResetDefaultPrompts,
   theme,
@@ -215,6 +223,8 @@ export function SettingsCenterDialog({
               presets={presets}
               defaultPromptsByAction={defaultPromptsByAction}
               onChangeDefaultPrompt={onChangeDefaultPrompt}
+              globalWritingPref={globalWritingPref}
+              onChangeGlobalWritingPref={onChangeGlobalWritingPref}
               onShowToast={onShowToast}
               onClose={onClose}
               onSavePresets={onSavePresets}

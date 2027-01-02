@@ -24,6 +24,7 @@ export interface PromptBuildContext {
   targetOutlineBeat?: OutlineBeat | null;
   nextOutlineBeat?: OutlineBeat | null;
   branchOfChapter?: boolean;
+  extraSystemGuidance?: string;
 }
 
 const LORE_CATEGORY_CN: Record<LoreEntry['category'], string> = {
@@ -433,7 +434,11 @@ export function buildWritingMessages(ctx: PromptBuildContext): {
     ? buildAntiAiPromptBlock(ctx.project, { ...styleGuard, enabled: true })
     : '';
 
-  const systemContent = [ctx.preset.systemPrompt.trim(), antiAiBlock]
+  const systemContent = [
+    ctx.preset.systemPrompt.trim(),
+    antiAiBlock,
+    ctx.extraSystemGuidance?.trim() ?? '',
+  ]
     .filter(Boolean)
     .join('\n\n');
 

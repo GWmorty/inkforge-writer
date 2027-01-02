@@ -654,6 +654,7 @@ export interface BuildBriefWriteOptions {
   beatsOverride?: string[];
   stageTargetWords?: number;
   extraWritingPreset?: PromptPreset | null;
+  extraSystemGuidance?: string;
 }
 
 export function buildWritingBriefMessages(options: BuildBriefWriteOptions): {
@@ -806,6 +807,9 @@ export function buildWritingBriefMessages(options: BuildBriefWriteOptions): {
   const antiAiBlock = buildAntiAiPromptBlock(project, resolveStyleGuard(project));
   if (antiAiBlock) {
     systemContent = `${systemContent}\n\n${antiAiBlock}`;
+  }
+  if (options.extraSystemGuidance?.trim()) {
+    systemContent = `${systemContent}\n\n${options.extraSystemGuidance.trim()}`;
   }
   const userContent = renderPromptTemplate(preset.userPromptTemplate, vars);
 

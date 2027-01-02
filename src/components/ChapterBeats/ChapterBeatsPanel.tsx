@@ -35,7 +35,12 @@ import {
 } from '../../types/bookCreation';
 import type { Chapter, OutlineBeat, ProjectData } from '../../types/models';
 import type { PromptPreset } from '../../types/prompts';
-import type { DefaultPromptsByAction } from '../../utils/promptIO';
+import {
+  buildGlobalPreferenceBlock,
+  getPromptFlowCategory,
+  type DefaultPromptsByAction,
+  type GlobalWritingPreference,
+} from '../../utils/promptIO';
 import {
   BOOK_CREATION_PROMPT_IDS,
   PROSE_EXAMPLES,
@@ -76,11 +81,13 @@ export interface BatchChapterCandidate {
 }
 
 interface ChapterBeatsPanelProps {
+  mode?: 'both' | 'chapter_only' | 'outline_only';
   project: ProjectData;
   chapter: Chapter | null;
   aiSettings: AiSettings;
   presets: PromptPreset[];
   defaultPromptsByAction?: DefaultPromptsByAction;
+  globalWritingPref?: GlobalWritingPreference;
   onOpenPromptManager?: () => void;
   batchModalRequestNonce?: number;
   outlineTabRequestNonce?: number;
@@ -108,11 +115,13 @@ const PROSE_KEYS: ProseExampleKey[] = [
 ];
 
 export function ChapterBeatsPanel({
+  mode = 'both',
   project,
   chapter,
   aiSettings,
   presets,
   defaultPromptsByAction,
+  globalWritingPref,
   onOpenPromptManager,
   batchModalRequestNonce = 0,
   outlineTabRequestNonce = 0,
@@ -130,6 +139,8 @@ export function ChapterBeatsPanel({
   const bible = useMemo(() => ensureProjectBookBible(project), [project]);
 
   const [innerTab, setInnerTab] = useState<'chapter' | 'outline'>('chapter');
+  const effectiveTab: 'chapter' | 'outline' =
+    mode === 'chapter_only' ? 'chapter' : mode === 'outline_only' ? 'outline' : innerTab;
   const [lastHandledOutlineNonce, setLastHandledOutlineNonce] = useState(0);
   if (outlineTabRequestNonce > lastHandledOutlineNonce) {
     setLastHandledOutlineNonce(outlineTabRequestNonce);
@@ -243,17 +254,28 @@ export function ChapterBeatsPanel({
   const [charPickerOpen, setCharPickerOpen] = useState(false);
   const [charSearch, setCharSearch] = useState('');
   const writingPresets = useMemo(
-    () => presets.filter((p) => !p.group || p.group === 'writing'),
+    () => presets.filter((p) => getPromptFlowCategory(p) === 'writing'),
+    [presets]
+  );
+  const outlinePresets = useMemo(
+    () => presets.filter((p) => getPromptFlowCategory(p) === 'wizard'),
     [presets]
   );
   const defaultChapterPresetId =
     defaultPromptsByAction?.expand ?? defaultPromptsByAction?.continue ?? '';
+  const defaultOutlinePresetId = defaultPromptsByAction?.outline ?? '';
   const [manualWritePresetId, setManualWritePresetId] = useState<string | null>(null);
+  const [manualOutlinePresetId, setManualOutlinePresetId] = useState<string | null>(null);
   const activeWritePresetId = manualWritePresetId ?? defaultChapterPresetId;
+  const activeOutlinePresetId = manualOutlinePresetId ?? defaultOutlinePresetId;
   const activeWritePreset = useMemo(() => {
     if (!activeWritePresetId || activeWritePresetId === '__none__') return null;
     return writingPresets.find((p) => p.id === activeWritePresetId) ?? null;
   }, [activeWritePresetId, writingPresets]);
+  const activeOutlinePreset = useMemo(() => {
+    if (!activeOutlinePresetId || activeOutlinePresetId === '__none__') return null;
+    return outlinePresets.find((p) => p.id === activeOutlinePresetId) ?? null;
+  }, [activeOutlinePresetId, outlinePresets]);
 
   const [localTask, setBusyTask] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -404,12 +426,19 @@ export function ChapterBeatsPanel({
       mode === 'replace_pending'
         ? latestChapterNum + 1
         : Math.max(latestChapterNum, highestPendingNum) + 1;
+    const outlineExtraGuidance = [
+      activeOutlinePreset?.systemPrompt?.trim() ?? '',
+      buildGlobalPreferenceBlock(globalWritingPref, 'outline').trim(),
+    ]
+      .filter(Boolean)
+      .join('\n\n');
     void startOutlinePlanJob({
       project,
       startNum,
       beatCount: planBeatCount,
       authorDirection,
       mode,
+      extraGuidance: outlineExtraGuidance || undefined,
       profileId:
         resolveTaskProfileId(
           aiSettings,
@@ -615,6 +644,7 @@ export function ChapterBeatsPanel({
             beatsOverride: params.actBeats,
             stageTargetWords: params.actWords,
             extraWritingPreset: activeWritePreset,
+            extraSystemGuidance: buildGlobalPreferenceBlock(globalWritingPref, 'writing'),
           });
 
           let lastUiFlushAt = 0;
@@ -1049,7 +1079,7 @@ export function ChapterBeatsPanel({
     }
   };
 
-  if (!chapter || !currentPlan) {
+  if (effectiveTab === 'chapter' && (!chapter || !currentPlan)) {
     return (
       <div className="empty-box">
         <p>请先在左侧选择或新建一个章节。</p>
@@ -1057,9 +1087,14 @@ export function ChapterBeatsPanel({
     );
   }
 
-  const { volume, stage } = findVolumeAndStage(bible, currentPlan.volumeId, currentPlan.stageId);
+  const volStage = currentPlan
+    ? findVolumeAndStage(bible, currentPlan.volumeId, currentPlan.stageId)
+    : { volume: undefined, stage: undefined };
+  const volume = volStage.volume;
+  const stage = volStage.stage;
 
   const toggleChar = (charId: string) => {
+    if (!currentPlan) return;
     const exists = currentPlan.characterIds.includes(charId);
     updateCurrentPlan({
       characterIds: exists
@@ -1075,6 +1110,7 @@ export function ChapterBeatsPanel({
   };
 
   const moveBeat = (idx: number, delta: -1 | 1) => {
+    if (!currentPlan) return;
     const target = idx + delta;
     if (target < 0 || target >= currentPlan.beats.length) return;
     const next = [...currentPlan.beats];
@@ -1084,35 +1120,43 @@ export function ChapterBeatsPanel({
 
   return (
     <div className="beats-panel">
-      {/* Unified Sub-tab Switcher: Current Chapter Writing vs Subsequent Outline Plan */}
-      <div className="subtab-bar subtab-2">
-        <button
-          type="button"
-          className={`subtab-btn ${innerTab === 'chapter' ? 'active' : ''}`}
-          onClick={() => setInnerTab('chapter')}
-        >
-          <ListChecks size={12} />
-          <span>本章写作</span>
-        </button>
-        <button
-          type="button"
-          className={`subtab-btn ${innerTab === 'outline' ? 'active' : ''}`}
-          onClick={() => setInnerTab('outline')}
-        >
-          <Sparkles size={12} />
-          <span>后续大纲 ({pendingOutlineBeats.length})</span>
-          {planningOutline && <span className="busy-pulse-dot" title="后台规划大纲中" />}
-        </button>
-      </div>
+      {/* Unified Sub-tab Switcher (shown only in combined legacy mode) */}
+      {mode === 'both' && (
+        <div className="subtab-bar subtab-2">
+          <button
+            type="button"
+            className={`subtab-btn ${innerTab === 'chapter' ? 'active' : ''}`}
+            onClick={() => setInnerTab('chapter')}
+          >
+            <ListChecks size={12} />
+            <span>本章写作</span>
+          </button>
+          <button
+            type="button"
+            className={`subtab-btn ${innerTab === 'outline' ? 'active' : ''}`}
+            onClick={() => setInnerTab('outline')}
+          >
+            <Sparkles size={12} />
+            <span>后续大纲 ({pendingOutlineBeats.length})</span>
+            {planningOutline && <span className="busy-pulse-dot" title="后台规划大纲中" />}
+          </button>
+        </div>
+      )}
 
       {/* Header Quick Actions */}
       <div className="beats-top-bar">
         <div className="beats-top-meta">
-          <span className="beat-num-badge">第 {currentPlan.chapterNo} 章</span>
-          <span className="beats-vol-label">
-            {volume?.title || '未分卷'}
-            {stage ? ` · ${stage.title}` : ''}
-          </span>
+          {effectiveTab === 'chapter' && currentPlan ? (
+            <>
+              <span className="beat-num-badge">第 {currentPlan.chapterNo} 章</span>
+              <span className="beats-vol-label">
+                {volume?.title || '未分卷'}
+                {stage ? ` · ${stage.title}` : ''}
+              </span>
+            </>
+          ) : (
+            <span className="beats-vol-label">后续大纲规划（已写至第 {latestChapterNum} 章）</span>
+          )}
         </div>
         <div className="beats-top-actions">
           <button
@@ -1157,7 +1201,7 @@ export function ChapterBeatsPanel({
 
       {(errorMsg || fineJob?.error) && <div className="inline-error">{errorMsg || fineJob?.error}</div>}
 
-      {innerTab === 'chapter' ? (
+      {effectiveTab === 'chapter' && chapter && currentPlan ? (
         <>
           <div className="beats-workflow-tip">
             用法：填好本章章纲 →（可选）拆成几步剧情细纲防跑偏 → 自由设置字数生成或持续续写。
@@ -1656,8 +1700,35 @@ export function ChapterBeatsPanel({
           </div>
         </>
       ) : (
-        /* Unified Subsequent Outline Planner (merged from BookOutlineHub) */
+        /* Unified Subsequent Outline Planner */
         <div className="outline-hub">
+          <div className="flow-prompt-bar">
+            <span className="flow-prompt-label">大纲模板</span>
+            <select
+              className="text-input-sm"
+              value={activeOutlinePreset?.id ?? '__none__'}
+              onChange={(e) => setManualOutlinePresetId(e.target.value)}
+              aria-label="选择后续大纲策划模板"
+            >
+              <option value="__none__">仅内置策划规则（不叠加）</option>
+              {outlinePresets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                  {defaultOutlinePresetId === p.id ? '（默认）' : ''}
+                </option>
+              ))}
+            </select>
+            {onOpenPromptManager && (
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                onClick={onOpenPromptManager}
+                title="管理、导入/导出各流程提示词模板"
+              >
+                管理
+              </button>
+            )}
+          </div>
           <div className="outline-gen-box">
             <AutoResizeTextarea
               className="textarea-input-sm outline-direction-input"
@@ -1873,7 +1944,7 @@ export function ChapterBeatsPanel({
       {/* Modal: P1 Extracted Facts Confirmation */}
       <ModalDialog
         open={factsModalOpen}
-        title={`整理本章状态与伏笔 · 第 ${currentPlan.chapterNo} 章`}
+        title={`整理本章状态与伏笔 · 第 ${currentPlan?.chapterNo ?? 1} 章`}
         onClose={() => setFactsModalOpen(false)}
         width="lg"
         footer={
@@ -1947,7 +2018,7 @@ export function ChapterBeatsPanel({
       {/* Modal: P1 Conflict Issues & Minimal Revise */}
       <ModalDialog
         open={conflictModalOpen}
-        title={`设定冲突核对结果 · 第 ${currentPlan.chapterNo} 章`}
+        title={`设定冲突核对结果 · 第 ${currentPlan?.chapterNo ?? 1} 章`}
         onClose={() => setConflictModalOpen(false)}
         width="lg"
         footer={
@@ -2045,7 +2116,7 @@ export function ChapterBeatsPanel({
                   className="btn-primary"
                   onClick={() => {
                     onAppendBatchChapters(
-                      currentPlan.volumeId || project.volumes[0]?.id || 'vol-1',
+                      currentPlan?.volumeId || project.volumes[0]?.id || 'vol-1',
                       batchCandidates
                     );
                     setBatchCandidates([]);

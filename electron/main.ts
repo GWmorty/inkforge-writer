@@ -274,6 +274,7 @@ function createMainWindow(): BrowserWindow {
 }
 
 import { closeReading, openReader, readOpening, stopTrial } from './ranking/trial';
+import { LocalLibraryStore } from './localLibraryStore';
 import { ResearchStore } from './researchStore';
 import { WritingStatsStore } from './statsStore';
 import { collect, stopCollection } from './ranking/service';
@@ -281,7 +282,31 @@ import type { Study, Operation } from '../src/types/research';
 
 function registerIpcHandlers(): void {
   const research = new ResearchStore(storage.getDataDir());
+  const localLibrary = new LocalLibraryStore(storage.getDataDir());
   const writingStats = new WritingStatsStore(storage.getDataDir());
+  ipcMain.handle('local-library:run', (event, op: string, arg1?: unknown, arg2?: unknown) => {
+    if (event.sender !== mainWindow?.webContents) throw Error('Invalid local-library sender');
+    if (op === 'loadIndex') return localLibrary.loadIndex();
+    if (op === 'saveIndex') {
+      localLibrary.saveIndex(arg1);
+      return { ok: true };
+    }
+    if (op === 'putBook') {
+      if (typeof arg1 !== 'string' || typeof arg2 !== 'string') throw Error('Invalid putBook args');
+      localLibrary.putBook(arg1, arg2);
+      return { ok: true };
+    }
+    if (op === 'getBook') {
+      if (typeof arg1 !== 'string') throw Error('Invalid getBook id');
+      return localLibrary.getBook(arg1);
+    }
+    if (op === 'deleteBook') {
+      if (typeof arg1 !== 'string') throw Error('Invalid deleteBook id');
+      localLibrary.deleteBook(arg1);
+      return { ok: true };
+    }
+    throw Error('Invalid local-library request');
+  });
   ipcMain.handle('stats:record', (event, projectId: string, wordCount: number) => {
     if (event.sender !== mainWindow?.webContents) throw Error('Invalid stats sender');
     writingStats.recordSave(projectId, wordCount);

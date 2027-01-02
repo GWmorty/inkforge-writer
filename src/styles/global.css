@@ -9207,3 +9207,139 @@ textarea {
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* v0.5.12: Merged AI Writing Shell & Flow-Based Prompt Classification */
+.ai-merged-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.ai-mode-switcher {
+  flex-shrink: 0;
+  margin-bottom: 6px;
+}
+
+.ai-merged-shell > .tab-keepalive-pane {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.prompt-global-pref-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-elevated);
+}
+
+.prompt-global-pref-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prompt-global-pref-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.prompt-global-pref-targets {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prompt-target-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.prompt-task-defaults-grid-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.prompt-filter-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prompt-system-toggle {
+  flex-shrink: 0;
+  white-space: nowrap;
+}
+
+.prompt-system-toggle.active {
+  background: var(--accent-soft);
+  color: var(--accent-text);
+  border: 1px solid var(--accent);
+}
+
+.role-tag.role-system-hidden {
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.flow-prompt-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  border-radius: 7px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-app);
+}
+
+.flow-prompt-label {
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.flow-prompt-bar select {
+  flex: 1;
+  min-width: 0;
+}
+
+.rs-flow-prompt-bar {
+  margin-top: 8px;
+  margin-bottom: 4px;
+}
+
+.wizard-flow-prompt-bar {
+  margin-bottom: 2px;
+}
+
+@media (max-width: 860px) {
+  .prompt-task-defaults-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 620px) {
+  .prompt-task-defaults-grid-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

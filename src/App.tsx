@@ -45,8 +45,12 @@ import {
 } from './types/prompts';
 import {
   readDefaultPromptsByAction,
+  readGlobalWritingPreference,
   saveDefaultPromptsByAction,
+  saveGlobalWritingPreference,
   type DefaultPromptsByAction,
+  type GlobalWritingPreference,
+  type PromptDefaultSlot,
 } from './utils/promptIO';
 import {
   countTextWords, type Chapter, type CharacterRelation, type CharacterStateMilestone,
@@ -113,6 +117,7 @@ export default function App() {
   const [showRight, setShowRight] = useState(true);
   const [appView, setAppView] = useState<AppView>(() => readStartupView());
   const [rightTab, setRightTab] = useState<RightTab>('ai');
+  const [aiSubMode, setAiSubMode] = useState<'quick' | 'beats'>('quick');
   const [showChapterNotes, setShowChapterNotes] = useState(false);
   const [taskCenterOpen, setTaskCenterOpen] = useState(false);
   const [snapshotDialogOpen, setSnapshotDialogOpen] = useState(false);
@@ -186,17 +191,31 @@ export default function App() {
   const [defaultPromptsByAction, setDefaultPromptsByAction] = useState<DefaultPromptsByAction>(
     () => readDefaultPromptsByAction()
   );
+  const [globalWritingPref, setGlobalWritingPref] = useState<GlobalWritingPreference>(() =>
+    readGlobalWritingPreference()
+  );
 
   const handleChangeDefaultPrompt = useCallback(
-    (action: WritingActionKind, presetId: string | null) => {
+    (slot: PromptDefaultSlot, presetId: string | null) => {
       setDefaultPromptsByAction((prev) => {
         const next: DefaultPromptsByAction = { ...prev };
-        if (presetId) next[action] = presetId;
-        else delete next[action];
+        if (presetId) next[slot] = presetId;
+        else delete next[slot];
         saveDefaultPromptsByAction(next);
         return next;
       });
-      showToast(presetId ? '已更新该任务的默认写作模板' : '已恢复为智能默认模板');
+      showToast(presetId ? '已更新该流程的默认提示词模板' : '已恢复为智能默认模板');
+    },
+    []
+  );
+
+  const handleChangeGlobalWritingPref = useCallback(
+    (next: GlobalWritingPreference, quiet?: boolean) => {
+      setGlobalWritingPref(next);
+      saveGlobalWritingPreference(next);
+      if (!quiet) {
+        showToast(next.enabled ? '已更新并启用全局创作偏好' : '已暂停全局创作偏好');
+      }
     },
     []
   );
@@ -1233,11 +1252,19 @@ export default function App() {
 
   const handleWriteFromBeat = (beat: OutlineBeat) => {
     setRightTab('ai');
+    setAiSubMode('quick');
     setShowRight(true);
+    const configuredContinueId =
+      defaultPromptsByAction.continue &&
+      promptPresets.some((p) => p.id === defaultPromptsByAction.continue)
+        ? defaultPromptsByAction.continue
+        : undefined;
     setPendingAiTrigger({
       nonce: Date.now(),
       action: 'continue',
-      presetId: project?.kind === 'fanfic' ? 'preset-fanfic-continue' : 'preset-novel-continue',
+      presetId:
+        configuredContinueId ??
+        (project?.kind === 'fanfic' ? 'preset-fanfic-continue' : 'preset-novel-continue'),
       continueMode: 'next_chapter',
       outlineBeatId: beat.id,
       instruction: `严格按「第 ${beat.chapterNum} 章 · ${beat.title}」大纲推进剧情：${beat.goal}`,
@@ -1436,7 +1463,8 @@ export default function App() {
     if (!(await saveNewProject(populated, 'create'))) throw new Error('未能打开新书，建书草稿已保留。');
     if (researchSeed) setAppView('editor');
     setShowRight(true);
-    setRightTab(openBeatsAfterCreate ? 'beats' : 'ai');
+    setRightTab('ai');
+    setAiSubMode(openBeatsAfterCreate ? 'beats' : 'quick');
     showToast(`新书《${populated.title}》建书完成，已自动挂载第 1 章简报与拍子`);
   };
 
@@ -1618,7 +1646,8 @@ export default function App() {
         return synced;
       });
       setShowRight(true);
-      setRightTab('beats');
+      setRightTab('ai');
+      setAiSubMode('beats');
       showToast(`已切换到第 ${beat.chapterNum} 章并带入大纲，可直接展开拍子出稿`);
       return;
     }
@@ -1678,8 +1707,9 @@ export default function App() {
       );
     });
     setShowRight(true);
-    setRightTab('beats');
-    showToast(`已创建「${displayTitle}」并带入大纲到简报拍子`);
+    setRightTab('ai');
+    setAiSubMode('beats');
+    showToast(`已创建「${displayTitle}」并带入大纲到按纲精写`);
   };
 
   const syncEditorSelection = () => {
@@ -1958,7 +1988,8 @@ export default function App() {
         return;
       }
       mutateProject(prev => ({ ...prev, activeChapterId: id }));
-      setRightTab('beats');
+      setRightTab('ai');
+      setAiSubMode('beats');
       return;
     }
     if (job.kind === 'outline_plan' && latestProjectRef.current?.kind !== 'article') {
@@ -2099,6 +2130,10 @@ export default function App() {
           onResumeStudy={handleResumeStudy}
         />
         <ResearchPage studyRequest={studyRequest} onStudyHandled={setStudyRequest} visible={appView === 'research'} settings={aiSettings}
+          presets={promptPresets}
+          defaultPromptsByAction={defaultPromptsByAction}
+          globalWritingPref={globalWritingPref}
+          onOpenPromptManager={() => openSettingsCenter('prompts')}
           projects={projects}
           currentProjectId={null}
           currentChapterId={null}
@@ -2165,6 +2200,9 @@ export default function App() {
             resumeDraft: wizardResumeDraft,
             aiSettings: aiSettings,
             presets: promptPresets,
+            defaultPromptsByAction: defaultPromptsByAction,
+            globalWritingPref: globalWritingPref,
+            onOpenPromptManager: () => openSettingsCenter('prompts'),
             onClose: () => {
               setWizardOpen(false);
               setResearchSeed(undefined);
@@ -2203,6 +2241,8 @@ export default function App() {
             presets: promptPresets,
             defaultPromptsByAction: defaultPromptsByAction,
             onChangeDefaultPrompt: handleChangeDefaultPrompt,
+            globalWritingPref: globalWritingPref,
+            onChangeGlobalWritingPref: handleChangeGlobalWritingPref,
             onSavePresets: handleSavePrompts,
             onResetDefaultPrompts: handleResetDefaultPrompts,
             theme: theme,
@@ -2421,6 +2461,10 @@ export default function App() {
       />
 
       <ResearchPage studyRequest={studyRequest} onStudyHandled={setStudyRequest} visible={appView === 'research'} settings={aiSettings}
+        presets={promptPresets}
+        defaultPromptsByAction={defaultPromptsByAction}
+        globalWritingPref={globalWritingPref}
+        onOpenPromptManager={() => openSettingsCenter('prompts')}
         projects={projects}
         currentProjectId={project.id}
         currentChapterId={activeChapter?.id ?? null}
@@ -2875,12 +2919,15 @@ export default function App() {
               aria-selected={rightTab === 'ai'}
               className={`panel-tab ${rightTab === 'ai' ? 'active' : ''}`}
               onClick={() => setRightTab('ai')}
-              title="续写、扩写、改写与自由指令：确定剧情方向后一键生成"
+              title="快捷续写、扩写、改写与按纲精写（融合本章写作与 AI 创作）"
             >
               <Sparkles size={13} />
               <span>AI 创作</span>
-              {aiWritingBusyLabel && (
-                <span className="busy-pulse-dot" title={aiWritingBusyLabel} />
+              {(aiWritingBusyLabel ||
+                runningBgJobs.some(
+                  (j) => j.projectId === project.id && j.kind === 'fine_write'
+                )) && (
+                <span className="busy-pulse-dot" title={aiWritingBusyLabel || '按纲精写运行中'} />
               )}
             </button>
 
@@ -2891,12 +2938,12 @@ export default function App() {
                 aria-selected={rightTab === 'beats'}
                 className={`panel-tab ${rightTab === 'beats' ? 'active' : ''}`}
                 onClick={() => setRightTab('beats')}
-                title="细纲、章节拍子与分幕生成：需要逐章精写时使用"
+                title="规划后续分章大纲、批量入目录，一键送入 AI 创作"
               >
                 <ListChecks size={13} />
                 <span>章节规划</span>
                 {runningBgJobs.some(
-                  (j) => j.projectId === project.id && (j.kind === 'outline_plan' || j.kind === 'fine_write')
+                  (j) => j.projectId === project.id && j.kind === 'outline_plan'
                 ) ? (
                   <span className="busy-pulse-dot" title="后台规划大纲中" />
                 ) : (
@@ -2960,41 +3007,124 @@ export default function App() {
             }`}
           >
             <div className={`tab-keepalive-pane ${rightTab === 'ai' ? 'is-visible' : ''}`}>
-              <AiStreamPanel
-                key={project.id}
-                project={project}
-                chapter={activeChapter}
-                aiSettings={aiSettings}
-                presets={promptPresets}
-                defaultPromptsByAction={defaultPromptsByAction}
-                selection={editorSelection}
-                cursorOffset={cursorOffset}
-                pendingTrigger={pendingAiTrigger}
-                onSelectActiveProfile={handleQuickSelectProfile}
-                onOpenModelSettings={() => openSettingsCenter('models')}
-                onOpenPromptManager={() => openSettingsCenter('prompts')}
-                onOpenStyleGuard={() => openSettingsCenter('writing')}
-                onApplyAppend={handleInsertGeneratedText}
-                onApplyAtCursor={handleInsertAtCursor}
-                onApplyAsNewChapter={handleApplyAsNewChapter}
-                onApplyReplaceSelection={handleReplaceSelection}
-                onApplyReplaceChapter={handleApplyReplaceChapter}
-                onApplyToChapterNotes={handleApplyToChapterNotes}
-                onBusyChange={setAiWritingBusyLabel}
-                onConsumeOnceRules={handleConsumeOnceRules}
-                focusInstructionNonce={aiFocusNonce}
-              />
+              <div className="ai-merged-shell">
+                {isNovelLike && (
+                  <div className="subtab-bar subtab-2 ai-mode-switcher">
+                    <button
+                      type="button"
+                      className={`subtab-btn ${aiSubMode === 'quick' ? 'active' : ''}`}
+                      onClick={() => setAiSubMode('quick')}
+                    >
+                      <Sparkles size={12} />
+                      <span>快捷续写</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={`subtab-btn ${aiSubMode === 'beats' ? 'active' : ''}`}
+                      onClick={() => setAiSubMode('beats')}
+                    >
+                      <ListChecks size={12} />
+                      <span>按纲精写</span>
+                      {runningBgJobs.some(
+                        (j) => j.projectId === project.id && j.kind === 'fine_write'
+                      ) && <span className="busy-pulse-dot" title="按纲精写运行中" />}
+                    </button>
+                  </div>
+                )}
+
+                <div
+                  className={`tab-keepalive-pane ${
+                    !isNovelLike || aiSubMode === 'quick' ? 'is-visible' : ''
+                  }`}
+                >
+                  <AiStreamPanel
+                    key={project.id}
+                    project={project}
+                    chapter={activeChapter}
+                    aiSettings={aiSettings}
+                    presets={promptPresets}
+                    defaultPromptsByAction={defaultPromptsByAction}
+                    globalWritingPref={globalWritingPref}
+                    selection={editorSelection}
+                    cursorOffset={cursorOffset}
+                    pendingTrigger={pendingAiTrigger}
+                    onSelectActiveProfile={handleQuickSelectProfile}
+                    onOpenModelSettings={() => openSettingsCenter('models')}
+                    onOpenPromptManager={() => openSettingsCenter('prompts')}
+                    onOpenStyleGuard={() => openSettingsCenter('writing')}
+                    onApplyAppend={handleInsertGeneratedText}
+                    onApplyAtCursor={handleInsertAtCursor}
+                    onApplyAsNewChapter={handleApplyAsNewChapter}
+                    onApplyReplaceSelection={handleReplaceSelection}
+                    onApplyReplaceChapter={handleApplyReplaceChapter}
+                    onApplyToChapterNotes={handleApplyToChapterNotes}
+                    onBusyChange={setAiWritingBusyLabel}
+                    onConsumeOnceRules={handleConsumeOnceRules}
+                    focusInstructionNonce={aiFocusNonce}
+                  />
+                </div>
+
+                {isNovelLike && (
+                  <div
+                    className={`tab-keepalive-pane ${aiSubMode === 'beats' ? 'is-visible' : ''}`}
+                  >
+                    <ChapterBeatsPanel
+                      mode="chapter_only"
+                      key={`${project.id}:beats`}
+                      project={project}
+                      chapter={activeChapter}
+                      aiSettings={aiSettings}
+                      presets={promptPresets}
+                      defaultPromptsByAction={defaultPromptsByAction}
+                      globalWritingPref={globalWritingPref}
+                      onOpenPromptManager={() => openSettingsCenter('prompts')}
+                      batchModalRequestNonce={batchModalRequestNonce}
+                      outlineTabRequestNonce={outlineTabRequestNonce}
+                      onUpdateBible={handleUpdateBookBible}
+                      onUpdateOutline={handleUpdateOutline}
+                      onApplyBackgroundPatch={applyBackgroundProjectPatch}
+                      onAppendStoryFacts={handleAppendStoryFacts}
+                      onAppendBatchChapters={handleAppendBatchChapters}
+                      onOpenBeatInBeats={handleOpenBeatInBeats}
+                      onWriteFromBeat={handleWriteFromBeat}
+                      chapterRequest={
+                        jobRequest?.kind === 'fine_write' && jobRequest.projectId === project.id
+                          ? jobRequest
+                          : null
+                      }
+                      onEditDraft={(content) =>
+                        mutateProject((prev) => ({
+                          ...prev,
+                          chapters: prev.chapters.map((c) =>
+                            c.id === activeChapter?.id && c.beatsDraft
+                              ? { ...c, beatsDraft: { ...c.beatsDraft, content } }
+                              : c
+                          ),
+                        }))
+                      }
+                      onApplyDraftToChapter={handleApplyBeatsDraftToChapter}
+                      onOpenStoryBible={(t) => {
+                        setStoryBibleTab(t ?? 'profile');
+                        setStoryBibleOpen(true);
+                      }}
+                      onShowToast={showToast}
+                    />
+                  </div>
+                )}
+              </div>
             </div>
 
             {isNovelLike && (
               <div className={`tab-keepalive-pane ${rightTab === 'beats' ? 'is-visible' : ''}`}>
                 <ChapterBeatsPanel
-                  key={project.id}
+                  mode="outline_only"
+                  key={`${project.id}:outline`}
                   project={project}
                   chapter={activeChapter}
                   aiSettings={aiSettings}
                   presets={promptPresets}
                   defaultPromptsByAction={defaultPromptsByAction}
+                  globalWritingPref={globalWritingPref}
                   onOpenPromptManager={() => openSettingsCenter('prompts')}
                   batchModalRequestNonce={batchModalRequestNonce}
                   outlineTabRequestNonce={outlineTabRequestNonce}
@@ -3005,9 +3135,8 @@ export default function App() {
                   onAppendBatchChapters={handleAppendBatchChapters}
                   onOpenBeatInBeats={handleOpenBeatInBeats}
                   onWriteFromBeat={handleWriteFromBeat}
-                  chapterRequest={jobRequest?.kind === 'fine_write' && jobRequest.projectId === project.id ? jobRequest : null}
-                  onEditDraft={content => mutateProject(prev => ({ ...prev, chapters: prev.chapters.map(c =>
-                    c.id === activeChapter?.id && c.beatsDraft ? { ...c, beatsDraft: { ...c.beatsDraft, content } } : c) }))}
+                  chapterRequest={null}
+                  onEditDraft={() => undefined}
                   onApplyDraftToChapter={handleApplyBeatsDraftToChapter}
                   onOpenStoryBible={(t) => {
                     setStoryBibleTab(t ?? 'profile');
@@ -3127,6 +3256,9 @@ export default function App() {
           resumeDraft: wizardResumeDraft,
           aiSettings: aiSettings,
           presets: promptPresets,
+          defaultPromptsByAction: defaultPromptsByAction,
+          globalWritingPref: globalWritingPref,
+          onOpenPromptManager: () => openSettingsCenter('prompts'),
           onClose: () => {
             setWizardOpen(false);
             setResearchSeed(undefined);
@@ -3165,6 +3297,8 @@ export default function App() {
           presets: promptPresets,
           defaultPromptsByAction: defaultPromptsByAction,
           onChangeDefaultPrompt: handleChangeDefaultPrompt,
+          globalWritingPref: globalWritingPref,
+          onChangeGlobalWritingPref: handleChangeGlobalWritingPref,
           onSavePresets: handleSavePrompts,
           onResetDefaultPrompts: handleResetDefaultPrompts,
           theme: theme,

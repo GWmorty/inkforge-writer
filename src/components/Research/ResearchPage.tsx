@@ -11,6 +11,13 @@ import {
 } from '../../types/research';
 import { getProviderPreset, type AiSettings, type TaskRole } from '../../types/ai';
 import type { ProjectSummary } from '../../types/models';
+import type { PromptPreset } from '../../types/prompts';
+import {
+  buildGlobalPreferenceBlock,
+  getPromptFlowCategory,
+  type DefaultPromptsByAction,
+  type GlobalWritingPreference,
+} from '../../utils/promptIO';
 import { ModelSwitchPopover } from '../ModelSwitchPopover';
 import type { WizardDraftState } from '../../types/bookCreation';
 import { parseRanks } from '../../utils/research/rankParser';
@@ -103,6 +110,10 @@ type Props = {
   onStudyHandled: (request: null) => void;
   visible: boolean;
   settings: AiSettings;
+  presets?: PromptPreset[];
+  defaultPromptsByAction?: DefaultPromptsByAction;
+  globalWritingPref?: GlobalWritingPreference;
+  onOpenPromptManager?: () => void;
   configure: () => void;
   onSelectAnalysisProfile: (profileId: string) => void;
   launch: (s: Partial<WizardDraftState>) => void;
@@ -123,6 +134,10 @@ export function ResearchPage({
   onStudyHandled,
   visible,
   settings,
+  presets = [],
+  defaultPromptsByAction,
+  globalWritingPref,
+  onOpenPromptManager,
   configure,
   onSelectAnalysisProfile,
   launch,
@@ -133,6 +148,21 @@ export function ResearchPage({
   onTryInQuickPlay,
 }: Props) {
   const { ask, modal, pending } = useResearchConfirm(visible);
+  const [manualResearchPresetId, setManualResearchPresetId] = useState<string | null>(null);
+  const researchPresets = presets.filter((p) => getPromptFlowCategory(p) === 'research');
+  const defaultResearchPresetId =
+    defaultPromptsByAction?.research ?? researchPresets[0]?.id ?? '';
+  const activeResearchPresetId = manualResearchPresetId ?? defaultResearchPresetId;
+  const activeResearchPreset =
+    activeResearchPresetId === '__none__'
+      ? null
+      : researchPresets.find((p) => p.id === activeResearchPresetId) ?? null;
+  const effectiveResearchExtraPrompt = [
+    activeResearchPreset?.systemPrompt?.trim() ?? '',
+    buildGlobalPreferenceBlock(globalWritingPref, 'research').trim(),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
   const [tab, go] = useState(0),
     [short, len] = useState(false);
   const [scanStates, setScanStates] = useState(loadScanStates);
@@ -482,6 +512,7 @@ export function ResearchPage({
         stream: throttledStream,
         save,
         onRetry: note,
+        extraPrompt: effectiveResearchExtraPrompt || undefined,
       },
     );
     note('分析完成，已保存至拆书库。');
@@ -513,6 +544,7 @@ export function ResearchPage({
       onRetry: note,
       stream: throttledStream,
       save,
+      extraPrompt: effectiveResearchExtraPrompt || undefined,
     });
     await save({ ...fresh('选题', d.short), name: topics[0].title, topics, complete: true });
     note('已生成原创方案。');
@@ -628,11 +660,20 @@ export function ResearchPage({
           {live && <article>{live.slice(-420)}</article>}
         </div>
       )}
-      {tab === 4 ? <LocalLibrary profile={resolveRoleProfile('research_deep')} configure={configure} ask={ask}
-        launch={async t => {
+      {tab === 4 ? (
+        <LocalLibrary
+          profile={resolveRoleProfile('research_deep')}
+          configure={configure}
+          ask={ask}
+          presets={presets}
+          defaultPromptsByAction={defaultPromptsByAction}
+          globalWritingPref={globalWritingPref}
+          onOpenPromptManager={onOpenPromptManager}
+          launch={async t => {
           if (loadWizardDraft() && !(await ask({ title: '已有建书草稿', message: '编辑新方案或完成建书将替换旧草稿。', action: '继续建书' }))) return;
           launch(seed(t, platform, channel));
-        }} /> : <fieldset
+        }} />
+      ) : <fieldset
         disabled={!!busy}
         className={
           'rs-layout ' +
@@ -982,6 +1023,35 @@ export function ResearchPage({
                 历史报告
               </button>
             </div>
+            {researchPresets.length > 0 && wsTab === 'analysis' && (
+              <div className="flow-prompt-bar rs-flow-prompt-bar">
+                <span className="flow-prompt-label">拆书视角</span>
+                <select
+                  className="text-input-sm"
+                  value={activeResearchPreset?.id ?? '__none__'}
+                  onChange={(e) => setManualResearchPresetId(e.target.value)}
+                  aria-label="选择拆书提示词模板"
+                >
+                  <option value="__none__">仅内置拆书规则</option>
+                  {researchPresets.map((p) => (
+                    <option key={p.id} value={p.id}>
+                      {p.name}
+                      {defaultPromptsByAction?.research === p.id ? '（默认）' : ''}
+                    </option>
+                  ))}
+                </select>
+                {onOpenPromptManager && (
+                  <button
+                    type="button"
+                    className="btn-ghost-sm"
+                    onClick={onOpenPromptManager}
+                    title="管理拆书与研读提示词及全局偏好"
+                  >
+                    管理
+                  </button>
+                )}
+              </div>
+            )}
             {!short && wsTab === 'analysis' && mode === '深度拆书' && (
               <div className="rs-ws-range">
                 <label>

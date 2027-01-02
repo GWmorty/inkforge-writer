@@ -53,7 +53,15 @@ export interface DiagnosticLogEntry {
 }
 
 import type { ResearchBridge } from './research';
+export interface LocalLibraryBridge {
+  loadIndex: () => Promise<unknown | null>;
+  saveIndex: (index: unknown) => Promise<void>;
+  putBook: (id: string, text: string) => Promise<void>;
+  getBook: (id: string) => Promise<string | null>;
+  deleteBook: (id: string) => Promise<void>;
+}
 export interface InkForgeBridge extends ResearchBridge {
+  localLibrary?: LocalLibraryBridge;
   getAppInfo: () => Promise<AppInfo>;
   setWindowTheme: (mode: 'dark' | 'light' | 'sepia') => Promise<{ ok: boolean }>;
   getDiagnosticLogs: (limit?: number) => Promise<DiagnosticLogEntry[]>;

@@ -23,6 +23,12 @@ import {
 } from '../../types/bookCreation';
 import type { PromptPreset } from '../../types/prompts';
 import {
+  buildGlobalPreferenceBlock,
+  getPromptFlowCategory,
+  type DefaultPromptsByAction,
+  type GlobalWritingPreference,
+} from '../../utils/promptIO';
+import {
   BOOK_CREATION_PROMPT_IDS,
   getEffectiveBookCreationPrompt,
   renderPromptTemplate,
@@ -49,6 +55,9 @@ interface BookWizardModalProps {
   resumeDraft: boolean;
   aiSettings: AiSettings;
   presets: PromptPreset[];
+  defaultPromptsByAction?: DefaultPromptsByAction;
+  globalWritingPref?: GlobalWritingPreference;
+  onOpenPromptManager?: () => void;
   onClose: () => void;
   onCommitProject: (
     draft: WizardDraftState,
@@ -179,11 +188,23 @@ export function BookWizardModal({
   resumeDraft,
   aiSettings,
   presets,
+  defaultPromptsByAction,
+  globalWritingPref,
+  onOpenPromptManager,
   onClose,
   onCommitProject,
   onDraftChanged,
   onShowToast,
 }: BookWizardModalProps) {
+  const [manualPlanPresetId, setManualPlanPresetId] = useState<string | null>(null);
+  const wizardPlanPresets = presets.filter((p) => getPromptFlowCategory(p) === 'wizard');
+  const defaultPlanPresetId =
+    defaultPromptsByAction?.outline ?? wizardPlanPresets[0]?.id ?? '';
+  const activePlanPresetId = manualPlanPresetId ?? defaultPlanPresetId;
+  const activePlanPreset =
+    activePlanPresetId === '__none__'
+      ? null
+      : wizardPlanPresets.find((p) => p.id === activePlanPresetId) ?? null;
   const [draft, setDraft] = useState<WizardDraftState>(() => createEmptyWizardDraft());
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -257,9 +278,19 @@ export function BookWizardModal({
   };
 
   const withCustomPlatformSystem = (baseSystem: string) => {
-    if (draft.platform !== 'custom') return baseSystem;
-    const g = buildPlatformStyleGuidance(draft.platform, draft.platformCustomName);
-    return g ? `${baseSystem}\n\n${g}` : baseSystem;
+    const parts = [baseSystem];
+    if (draft.platform === 'custom') {
+      const g = buildPlatformStyleGuidance(draft.platform, draft.platformCustomName);
+      if (g) parts.push(g);
+    }
+    if (activePlanPreset?.systemPrompt?.trim()) {
+      parts.push(
+        `【当前选定策划模板 · ${activePlanPreset.name}（在不破坏上述严格 JSON 结构的前提下遵循以下策划风格与侧重）】\n${activePlanPreset.systemPrompt.trim()}`
+      );
+    }
+    const prefBlock = buildGlobalPreferenceBlock(globalWritingPref, 'outline').trim();
+    if (prefBlock) parts.push(prefBlock);
+    return parts.join('\n\n');
   };
 
   const handleBrainstormIdeas = () => {
@@ -790,6 +821,38 @@ export function BookWizardModal({
             );
           })}
         </div>
+
+        {wizardPlanPresets.length > 0 && draft.step <= 3 && (
+          <div className="flow-prompt-bar wizard-flow-prompt-bar">
+            <span className="flow-prompt-label">策划视角</span>
+            <select
+              className="text-input-sm"
+              value={activePlanPreset?.id ?? '__none__'}
+              disabled={Boolean(busyLabel)}
+              onChange={(e) => setManualPlanPresetId(e.target.value)}
+              aria-label="选择建书策划提示词模板"
+            >
+              <option value="__none__">仅内置策划规则（不叠加）</option>
+              {wizardPlanPresets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                  {defaultPromptsByAction?.outline === p.id ? '（默认）' : ''}
+                </option>
+              ))}
+            </select>
+            {onOpenPromptManager && (
+              <button
+                type="button"
+                className="btn-ghost-sm"
+                disabled={Boolean(busyLabel)}
+                onClick={onOpenPromptManager}
+                title="管理开书与总纲模板及全局创作偏好"
+              >
+                管理
+              </button>
+            )}
+          </div>
+        )}
 
         {errorMsg && <div className="inline-error">{errorMsg}</div>}
 

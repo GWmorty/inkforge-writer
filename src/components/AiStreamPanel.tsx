@@ -40,7 +40,12 @@ import {
   type PromptPreset,
   type WritingActionKind,
 } from '../types/prompts';
-import type { DefaultPromptsByAction } from '../utils/promptIO';
+import {
+  buildGlobalPreferenceBlock,
+  getPromptFlowCategory,
+  type DefaultPromptsByAction,
+  type GlobalWritingPreference,
+} from '../utils/promptIO';
 import {
   buildDeslopParagraphPolishMessages,
   resolveStyleGuard,
@@ -90,6 +95,7 @@ interface AiStreamPanelProps {
   aiSettings: AiSettings;
   presets: PromptPreset[];
   defaultPromptsByAction?: DefaultPromptsByAction;
+  globalWritingPref?: GlobalWritingPreference;
   selection: EditorSelection | null;
   cursorOffset: number;
   pendingTrigger: PendingAiTrigger | null;
@@ -258,6 +264,7 @@ export function AiStreamPanel({
   aiSettings,
   presets,
   defaultPromptsByAction,
+  globalWritingPref,
   selection,
   cursorOffset,
   pendingTrigger,
@@ -531,15 +538,32 @@ export function AiStreamPanel({
     [project]
   );
 
-  const writingPresets = useMemo(
-    () => presets.filter((p) => !p.group || p.group === 'writing'),
+  // Exclude system/research templates so every writing/polish/outline user template is accessible
+  const visibleFlowPresets = useMemo(
+    () =>
+      presets.filter((p) => {
+        const cat = getPromptFlowCategory(p);
+        return cat !== 'system' && cat !== 'research';
+      }),
     [presets]
   );
 
   const matchingPresets = useMemo(() => {
-    const filtered = writingPresets.filter((p) => p.action === action);
-    return filtered.length > 0 ? filtered : writingPresets;
-  }, [writingPresets, action]);
+    const filtered = visibleFlowPresets.filter((p) => p.action === action);
+    return filtered.length > 0 ? filtered : visibleFlowPresets;
+  }, [visibleFlowPresets, action]);
+
+  const otherAvailablePresets = useMemo(() => {
+    const matchedIds = new Set(matchingPresets.map((p) => p.id));
+    return visibleFlowPresets.filter((p) => !matchedIds.has(p.id));
+  }, [visibleFlowPresets, matchingPresets]);
+
+  const globalPrefTarget =
+    action === 'rewrite' ? 'polish' : action === 'outline' ? 'outline' : 'writing';
+  const extraSystemGuidance = useMemo(
+    () => buildGlobalPreferenceBlock(globalWritingPref, globalPrefTarget),
+    [globalWritingPref, globalPrefTarget]
+  );
 
   const activeDefaultForAction = defaultPromptsByAction?.[action] ?? '';
   const lastAppliedDefaultRef = useRef<string>('');
@@ -547,18 +571,18 @@ export function AiStreamPanel({
     const key = `${action}:${activeDefaultForAction}`;
     if (lastAppliedDefaultRef.current === key) return;
     lastAppliedDefaultRef.current = key;
-    if (activeDefaultForAction && presets.some((p) => p.id === activeDefaultForAction)) {
+    if (activeDefaultForAction && visibleFlowPresets.some((p) => p.id === activeDefaultForAction)) {
       setSelectedPresetId(activeDefaultForAction);
     } else {
       setSelectedPresetId('');
     }
-  }, [action, activeDefaultForAction, presets]);
+  }, [action, activeDefaultForAction, visibleFlowPresets]);
 
   const activePromptPreset = useMemo(() => {
-    const found = matchingPresets.find((p) => p.id === selectedPresetId);
+    const found = visibleFlowPresets.find((p) => p.id === selectedPresetId);
     if (found) return found;
     if (activeDefaultForAction) {
-      const defPreset = matchingPresets.find((p) => p.id === activeDefaultForAction);
+      const defPreset = visibleFlowPresets.find((p) => p.id === activeDefaultForAction);
       if (defPreset) return defPreset;
     }
     if (action === 'continue' && project.kind === 'fanfic') {
@@ -569,8 +593,8 @@ export function AiStreamPanel({
       const artPreset = matchingPresets.find((p) => p.id === 'preset-article-write');
       if (artPreset) return artPreset;
     }
-    return matchingPresets[0] ?? presets[0] ?? null;
-  }, [matchingPresets, presets, selectedPresetId, activeDefaultForAction, action, project.kind]);
+    return matchingPresets[0] ?? visibleFlowPresets[0] ?? presets[0] ?? null;
+  }, [visibleFlowPresets, matchingPresets, presets, selectedPresetId, activeDefaultForAction, action, project.kind]);
 
   useEffect(() => {
     if (activePromptPreset && activePromptPreset.id !== selectedPresetId) {
@@ -616,6 +640,7 @@ export function AiStreamPanel({
       targetOutlineBeat: action === 'continue' || action === 'expand' ? selectedBeat : null,
       nextOutlineBeat:
         action === 'continue' || action === 'expand' ? nextBeatForPreview : null,
+      extraSystemGuidance,
     });
   }, [
     project,
@@ -633,6 +658,8 @@ export function AiStreamPanel({
     effectiveContinueMode,
     action,
     selectedBeat,
+    nextBeatForPreview,
+    extraSystemGuidance,
     nextBeatForPreview,
   ]);
 
@@ -905,6 +932,7 @@ export function AiStreamPanel({
           targetOutlineBeat: useBeat,
           nextOutlineBeat: nextBeat,
           branchOfChapter: isBranchRun || undefined,
+          extraSystemGuidance,
         });
 
         const extendMaxTokens = computeStageMaxTokens(extendWords, runProfile);
@@ -984,6 +1012,7 @@ export function AiStreamPanel({
             targetOutlineBeat: useBeat,
             nextOutlineBeat: nextBeat,
             branchOfChapter: isBranchRun || undefined,
+            extraSystemGuidance,
           });
 
           if (i === 0) {
@@ -1069,6 +1098,7 @@ export function AiStreamPanel({
         targetOutlineBeat: useBeat,
         nextOutlineBeat: nextBeat,
         branchOfChapter: isBranchRun || undefined,
+        extraSystemGuidance,
       });
 
       if (!isBranchRun) {
@@ -1934,6 +1964,9 @@ ${after.slice(0, 300)}`,
           <span className={`ai-context-item${includeAntiAi ? ' on' : ''}`}>
             {includeAntiAi ? '✓' : '○'} 去 AI 味
           </span>
+          <span className={`ai-context-item${extraSystemGuidance ? ' on' : ''}`}>
+            {extraSystemGuidance ? '✓ 创作偏好' : '○ 创作偏好'}
+          </span>
         </div>
 
         <div className="ai-visible-preset-bar">
@@ -1944,12 +1977,23 @@ ${after.slice(0, 300)}`,
             onChange={(e) => setSelectedPresetId(e.target.value)}
             aria-label="选择提示词模板"
           >
-            {matchingPresets.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-                {defaultPromptsByAction?.[action] === p.id ? '（默认）' : ''}
-              </option>
-            ))}
+            <optgroup label={`推荐 · ${WRITING_ACTION_LABELS[action]}`}>
+              {matchingPresets.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                  {defaultPromptsByAction?.[action] === p.id ? '（默认）' : ''}
+                </option>
+              ))}
+            </optgroup>
+            {otherAvailablePresets.length > 0 && (
+              <optgroup label="其他可用模板">
+                {otherAvailablePresets.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}（{WRITING_ACTION_LABELS[p.action]}）
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
           <button
             type="button"
