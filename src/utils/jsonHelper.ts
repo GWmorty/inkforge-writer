@@ -146,35 +146,65 @@ export async function runStructuredJsonPrompt<T>(
   }
 
   const parsed1 = parseModelJson<T>(firstRes.content);
+  const firstTruncated =
+    firstRes.finishReason === 'length' || firstRes.finishReason === 'max_tokens';
+  let firstReason = '';
   if (parsed1.ok) {
     const valErr = options.validate?.(parsed1.data) ?? null;
     if (!valErr) {
       return { data: parsed1.data, raw: firstRes.content, retried: false };
     }
+    firstReason = firstTruncated ? `输出达到长度上限被截断，导致${valErr}` : valErr;
     void window.inkforge?.writeDiagnosticLog(
       'warn',
       'book-creation',
-      `${options.taskLabel} 首次 JSON 校验未通过，触发单次修复重试`,
-      { reason: valErr }
+      `${options.taskLabel} 首次 JSON 校验未通过，触发修复重试`,
+      { reason: firstReason, finishReason: firstRes.finishReason }
     );
   } else {
+    firstReason = firstTruncated
+      ? `输出达到长度上限被截断，导致${parsed1.error}`
+      : parsed1.error;
     void window.inkforge?.writeDiagnosticLog(
       'warn',
       'book-creation',
-      `${options.taskLabel} 首次 JSON 解析失败，触发单次修复重试`,
-      { reason: parsed1.error, snippet: firstRes.content.slice(0, 200) }
+      `${options.taskLabel} 首次 JSON 解析失败，触发修复重试`,
+      {
+        reason: firstReason,
+        finishReason: firstRes.finishReason,
+        snippet: firstRes.content.slice(0, 200),
+      }
     );
   }
+
+  const originalSystem = options.messages
+    .filter((m) => m.role === 'system')
+    .map((m) => m.content.trim())
+    .filter(Boolean)
+    .join('\n')
+    .slice(0, 4000);
+  const retryMaxTokens = Math.max(
+    options.maxTokens ?? 4096,
+    Math.min(16384, Math.max(8192, (options.maxTokens ?? 4096) * 2))
+  );
 
   const repairMessages: ChatMessage[] = [
     {
       role: 'system',
-      content:
+      content: [
         '你是严格 JSON 修复器。只输出一个合法、完整的 JSON 对象，不要任何解释、不要 Markdown 代码块、不要多余前缀后缀。',
+        originalSystem ? `【原始 JSON 结构要求】\n${originalSystem}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n'),
     },
     {
       role: 'user',
-      content: `上一次生成结果未能通过 JSON 解析或结构校验，请将其修复并补全为严格合法的 JSON 对象（保留原内容与全部必要字段）：\n\n【上次输出】\n${firstRes.content.slice(0, 12000)}`,
+      content: [
+        `上一次生成结果未能通过 JSON 解析或结构校验（具体原因：${firstReason}）。`,
+        '请保留已有合理内容，补齐全部缺失字段（若上次被截断，请精简单条描述与思考过程，确保输出完整收尾的 JSON 对象）：',
+        `【上次输出】\n${firstRes.content.slice(0, 12000)}`,
+      ].join('\n\n'),
     },
   ];
 
@@ -183,7 +213,7 @@ export async function runStructuredJsonPrompt<T>(
     profileSnapshotId: options.profileSnapshotId,
     messages: repairMessages,
     temperature: 0.2,
-    maxTokens: options.maxTokens,
+    maxTokens: retryMaxTokens,
     signal: options.signal,
     onChunk: (acc) => options.onChunk?.(acc),
   });

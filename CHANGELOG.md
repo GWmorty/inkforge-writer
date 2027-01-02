@@ -1,5 +1,12 @@
 # 更新日志
 
+## v0.5.9
+
+### 建书向导修复
+
+- **修复「缺少 volumes 或 initialChapters」报错**：增强 `runStructuredJsonPrompt` 的修复重试逻辑，重试时携带原 JSON Schema 定义与具体缺失/截断原因，并自动翻倍扩容 `maxTokens`（最低 `8192`，上限 `16384`）。
+- **字段别名兼容与预算提升**：`BookWizardModal` 新增 `coerceOutlinePayload()`，自动解包 `data` / `outline` / `result` 外层包裹并兼容常见分卷/章节字段别名；总纲与圣经生成的初始预算提升至 `8192`（推理模型 `12288`）。
+
 ## v0.5.8
 
 ### 批量研读与本地书库修复

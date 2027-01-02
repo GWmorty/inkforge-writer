@@ -75,6 +75,51 @@ interface OutlineJsonPayload {
   initialChapters?: WizardInitialChapter[];
 }
 
+export function coerceOutlinePayload(raw: unknown): OutlineJsonPayload {
+  if (!raw || typeof raw !== 'object') return {};
+  let obj = raw as Record<string, unknown>;
+  // 解包常见的外层包裹字段（如 { data: {...} } / { outline: {...} } / { result: {...} }）
+  for (const wrapperKey of ['data', 'outline', 'result']) {
+    const inner = obj[wrapperKey];
+    if (
+      inner &&
+      typeof inner === 'object' &&
+      !Array.isArray(inner) &&
+      !('volumes' in obj) &&
+      !('initialChapters' in obj)
+    ) {
+      obj = inner as Record<string, unknown>;
+      break;
+    }
+  }
+  const pickArray = <T,>(keys: string[]): T[] | undefined => {
+    for (const k of keys) {
+      if (Array.isArray(obj[k])) return obj[k] as T[];
+    }
+    return undefined;
+  };
+  const volumes = pickArray<VolumePlan>(['volumes', 'volumePlans', 'volumeList', 'arcs']);
+  const initialChapters = pickArray<WizardInitialChapter>([
+    'initialChapters',
+    'chapters',
+    'chapterOutlines',
+    'chapterList',
+  ]);
+  return {
+    ...(obj as OutlineJsonPayload),
+    ...(volumes !== undefined ? { volumes } : {}),
+    ...(initialChapters !== undefined ? { initialChapters } : {}),
+  };
+}
+
+function getPlanningMaxTokens(aiSettings: AiSettings): number {
+  const profileId = resolveTaskProfileId(aiSettings, 'planning', aiSettings.activeProfileId);
+  const modelName =
+    aiSettings.profiles.find((p) => p.id === profileId)?.model ?? '';
+  const isReasoning = /reasoner|r1|thinking|flash|qwq|\bo1\b|\bo3\b|\bo4\b/i.test(modelName);
+  return isReasoning ? 12288 : 8192;
+}
+
 interface BibleJsonPayload {
   worldCards?: WorldCard[];
   coreSystem?: CoreSystem;
@@ -276,7 +321,8 @@ export function BookWizardModal({
     });
   };
 
-  const applyOutlinePayload = (data: OutlineJsonPayload) => {
+  const applyOutlinePayload = (rawData: OutlineJsonPayload) => {
+    const data = coerceOutlinePayload(rawData);
     const volumes = normalizeVolumes(data.volumes);
     const titleOptions =
       Array.isArray(data.titleOptions) && data.titleOptions.length > 0
@@ -336,13 +382,15 @@ export function BookWizardModal({
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.62,
-        maxTokens: 4500,
+        maxTokens: getPlanningMaxTokens(aiSettings),
         signal,
-        validate: (d) =>
-          (Array.isArray(d.volumes) && d.volumes.length > 0) ||
-          (Array.isArray(d.initialChapters) && d.initialChapters.length > 0)
+        validate: (raw) => {
+          const d = coerceOutlinePayload(raw);
+          return (Array.isArray(d.volumes) && d.volumes.length > 0) ||
+            (Array.isArray(d.initialChapters) && d.initialChapters.length > 0)
             ? null
-            : '缺少 volumes 或 initialChapters',
+            : '缺少 volumes 或 initialChapters';
+        },
       });
       applyOutlinePayload(data);
       onShowToast('总纲与初始章纲已生成，可直接修改或定向微调');
@@ -468,7 +516,7 @@ export function BookWizardModal({
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.45,
-        maxTokens: 4500,
+        maxTokens: getPlanningMaxTokens(aiSettings),
         signal,
       });
       applyOutlinePayload(data);
@@ -580,7 +628,7 @@ export function BookWizardModal({
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.65,
-        maxTokens: 5000,
+        maxTokens: getPlanningMaxTokens(aiSettings),
         signal,
         validate: (d) =>
           (Array.isArray(d.characters) && d.characters.length > 0) ||
@@ -623,7 +671,7 @@ export function BookWizardModal({
           { role: 'user', content: userText },
         ],
         temperature: preset.temperature ?? 0.45,
-        maxTokens: 5000,
+        maxTokens: getPlanningMaxTokens(aiSettings),
         signal,
       });
       applyBiblePayload(data);
