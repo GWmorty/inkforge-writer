@@ -1,6 +1,6 @@
 {
   "name": "inkforge-writer",
-  "version": "0.5.6",
+  "version": "0.5.7",
   "private": true,
   "description": "墨枢 - 本地优先、多模型自由切换的 AI 网文与长文写作桌面客户端",
   "main": "dist-electron/main.cjs",

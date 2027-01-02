@@ -10,7 +10,7 @@ import {
 import {
   ArrowDown, ArrowUp, BookMarked, BookOpen, ChevronDown, ChevronRight, Feather,
   FilePlus2, FolderOpen, FolderPlus, ListChecks, ListTree, PanelLeftClose, PanelLeftOpen,
-  PanelRightClose, PanelRightOpen, Pencil, ReplaceAll, Sparkles,
+  PanelRightClose, PanelRightOpen, Pencil, ReplaceAll, ShieldCheck, Sparkles,
   Trash2, Type, Undo2, Users,
 } from 'lucide-react';
 import {
@@ -112,6 +112,7 @@ export default function App() {
   const [taskCenterOpen, setTaskCenterOpen] = useState(false);
   const [snapshotDialogOpen, setSnapshotDialogOpen] = useState(false);
   const [findReplaceOpen, setFindReplaceOpen] = useState(false);
+  const [logicReviewOpen, setLogicReviewOpen] = useState(false);
   const [trashDialogOpen, setTrashDialogOpen] = useState(false);
   const [aiWritingBusyLabel, setAiWritingBusyLabel] = useState<string | null>(null);
   const [researchSeed, setResearchSeed] = useState<Partial<WizardDraftState>>();
@@ -2289,6 +2290,15 @@ export default function App() {
           <ReplaceAll size={13} />
           <span>替换</span>
         </button>
+        <button
+          type="button"
+          className="notes-toggle-btn"
+          onClick={() => setLogicReviewOpen(true)}
+          title="写后逻辑审稿：对照前文与设定检查信息差、连续性硬伤并字数保真修复"
+        >
+          <ShieldCheck size={13} />
+          <span>审稿</span>
+        </button>
       </div>
 
       {showChapterNotes && (
@@ -3154,6 +3164,15 @@ export default function App() {
           onClose: () => setFindReplaceOpen(false),
           onApplyProject: handleApplyCalibratedProject,
           onSelectChapter: handleOpenChapter,
+          onShowToast: showToast,
+        }}
+        logicReview={{
+          open: logicReviewOpen,
+          project: project,
+          chapter: activeChapter,
+          aiSettings: aiSettings,
+          onClose: () => setLogicReviewOpen(false),
+          onApplyRevised: handleApplyReplaceChapter,
           onShowToast: showToast,
         }}
         trash={{

@@ -120,6 +120,15 @@ export interface CharacterStateMilestone {
 
 export type AntiAiStrength = 'light' | 'standard' | 'strict';
 
+export type GenreStylePreset =
+  | 'general'
+  | 'xuanhuan'
+  | 'urban'
+  | 'ancient'
+  | 'period'
+  | 'suspense'
+  | 'romance';
+
 export interface CoreWritingRules {
   showDontTell: boolean;
   rhythmVariation: boolean;
@@ -135,6 +144,7 @@ export interface StyleGuardConfig {
   styleSamples: string[];
   customRules: string;
   coreRules?: CoreWritingRules;
+  genrePreset?: GenreStylePreset;
   deslopMode?: DeslopMode;
   whitelist?: string[];
 }

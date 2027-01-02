@@ -1,9 +1,71 @@
 import type { ChatMessage, DeslopReport } from '../types/ai';
 import type {
   CoreWritingRules,
+  GenreStylePreset,
   ProjectData,
   StyleGuardConfig,
 } from '../types/models';
+
+export interface GenreStylePresetMeta {
+  id: GenreStylePreset;
+  label: string;
+  desc: string;
+  guidance: string;
+}
+
+/**
+ * 墨枢原创分题材语感预设：仅校准该题材最易出戏的 AI 腔与叙事重心，不强加机械硬指标。
+ */
+export const GENRE_STYLE_PRESETS: GenreStylePresetMeta[] = [
+  {
+    id: 'general',
+    label: '通用网文',
+    desc: '均衡自然，适合多数长篇题材',
+    guidance: '',
+  },
+  {
+    id: 'xuanhuan',
+    label: '玄幻爽文',
+    desc: '保住冲突力度与压迫感，少抒情多兑现',
+    guidance:
+      '冲突与交锋靠实力差距、代价交换和干脆结果推进；切勿为了去 AI 味把主角语气改软、改犹豫或写过多心理自我检讨。动作和招式交锋多用短促动词与具体物件损毁呈现，减少空洞威压形容与旁观者轮流惊叹。',
+  },
+  {
+    id: 'urban',
+    label: '现代都市',
+    desc: '接地气与现实流程感，拒演播腔',
+    guidance:
+      '人物处事、职场沟通与日常花销贴合真实生活常识，不要把所有人写成一个腔调的冷面精英。对话允许抢话、省略主语、发微信或被打断，避免书面化长句讲道理和整齐划一的问答节奏。',
+  },
+  {
+    id: 'ancient',
+    label: '古言权谋',
+    desc: '守住礼法分寸，戒成语堆砌与现代词',
+    guidance:
+      '称谓、尊卑次序与席面规矩合乎古代语境，严禁混入现代网络热词或心理学分析词；同时避免为了古风堆砌生僻骈句和四字成语，以平实克制的白描、账目往来和言外之意写出城府与拉扯。',
+  },
+  {
+    id: 'period',
+    label: '年代现实',
+    desc: '重生活细节与时代常识，拒滤镜模板',
+    guidance:
+      '靠具体物资、称呼习惯、邻里人情和当时办事流程立住年代感，不要反复依赖空泛的泛黄破旧意象词。严禁把当代价值观或心理术语强行塞进角色口吻里，保留乡土/工厂/院落里自然的生活摩擦与烟火气。',
+  },
+  {
+    id: 'suspense',
+    label: '悬疑推理',
+    desc: '线索与信息来源严谨，拒虚张声势',
+    guidance:
+      '用可核对的物证、时间差、动作破绽和推理链条制造压迫感，少用空泛阴森形容词代替真实危险。严格区分“角色亲眼看到/听到的事实”与“主观猜测”，避免让角色在没有线索来源时突然灵光一闪猜中真相。',
+  },
+  {
+    id: 'romance',
+    label: '言情拉扯',
+    desc: '重言外之意与动作反差，戒甜腻套话',
+    guidance:
+      '情绪张力靠嘴硬、回避、停顿、距离变化和小物件细节体现，不要反复写直白心动标签或暧昧气氛模板句。对话里保留答非所问与克制留白，让好感或委屈藏在人物做出的实际选择里，而不是让旁白反复点破。',
+  },
+];
 
 export const DEFAULT_CORE_WRITING_RULES: CoreWritingRules = {
   showDontTell: true,
@@ -132,6 +194,7 @@ export function createDefaultStyleGuard(): StyleGuardConfig {
     styleSamples: [],
     customRules: '',
     coreRules: { ...DEFAULT_CORE_WRITING_RULES },
+    genrePreset: 'general',
     deslopMode: 'auto',
     whitelist: [],
   };
@@ -151,6 +214,7 @@ export function resolveStyleGuard(project: ProjectData): StyleGuardConfig {
       ? project.styleGuard.styleSamples
       : [],
     customRules: project.styleGuard.customRules ?? '',
+    genrePreset: project.styleGuard.genrePreset ?? 'general',
     deslopMode: project.styleGuard.deslopMode ?? 'auto',
     whitelist: Array.isArray(project.styleGuard.whitelist)
       ? project.styleGuard.whitelist
@@ -406,6 +470,15 @@ export function buildAntiAiPromptBlock(
   if (activeRules.length > 0) {
     parts.push(
       `【去 AI 味与真人笔触硬约束】\n${activeRules.map((r, i) => `${i + 1}. ${r}`).join('\n')}`
+    );
+  }
+
+  const presetMeta = GENRE_STYLE_PRESETS.find(
+    (p) => p.id === (config.genrePreset ?? 'general')
+  );
+  if (presetMeta && presetMeta.id !== 'general' && presetMeta.guidance.trim()) {
+    parts.push(
+      `【题材语感与防出戏校准 · ${presetMeta.label}】\n${presetMeta.guidance.trim()}`
     );
   }
 

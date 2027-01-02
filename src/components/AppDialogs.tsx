@@ -3,6 +3,7 @@ import type { ProjectData } from '../types/models';
 import { BookWizardModal } from './BookWizard/BookWizardModal';
 import { ExportDialog } from './ExportDialog';
 import { FindReplaceDialog } from './FindReplaceDialog';
+import { LogicReviewDialog } from './LogicReviewDialog';
 import { ProjectDialog } from './ProjectDialog';
 import { SettingsCenterDialog } from './SettingsCenterDialog';
 import { SnapshotDialog } from './SnapshotDialog';
@@ -24,6 +25,9 @@ export interface AppDialogsProps {
   findReplace?: Omit<ComponentProps<typeof FindReplaceDialog>, 'project'> & {
     project: ProjectData | null;
   };
+  logicReview?: Omit<ComponentProps<typeof LogicReviewDialog>, 'project'> & {
+    project: ProjectData | null;
+  };
 }
 
 export function AppDialogs({
@@ -35,6 +39,7 @@ export function AppDialogs({
   snapshot,
   trash,
   findReplace,
+  logicReview,
 }: AppDialogsProps) {
   return (
     <>
@@ -48,6 +53,9 @@ export function AppDialogs({
       )}
       {findReplace?.project && (
         <FindReplaceDialog {...(findReplace as ComponentProps<typeof FindReplaceDialog>)} />
+      )}
+      {logicReview?.project && (
+        <LogicReviewDialog {...(logicReview as ComponentProps<typeof LogicReviewDialog>)} />
       )}
       <SettingsCenterDialog {...settingsCenter} />
       <SnapshotDialog {...snapshot} />

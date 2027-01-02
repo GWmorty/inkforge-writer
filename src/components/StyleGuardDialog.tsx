@@ -22,6 +22,7 @@ import {
   DEFAULT_BANNED_PHRASES,
   DEFAULT_CORE_WRITING_RULES,
   extractStyleSamplesFromProject,
+  GENRE_STYLE_PRESETS,
   parseBlacklistUpdateOutput,
   resolveStyleGuard,
 } from '../utils/antiAiStyle';
@@ -232,6 +233,10 @@ export function StyleGuardDialog({
     }));
   };
 
+  const activeGenrePreset = draft.genrePreset ?? 'general';
+  const activeGenreMeta =
+    GENRE_STYLE_PRESETS.find((g) => g.id === activeGenrePreset) ?? GENRE_STYLE_PRESETS[0];
+
   const footerActions = (
     <>
       <button
@@ -242,6 +247,7 @@ export function StyleGuardDialog({
             ...prev,
             bannedPhrases: [...DEFAULT_BANNED_PHRASES],
             coreRules: { ...DEFAULT_CORE_WRITING_RULES },
+            genrePreset: 'general',
           }))
         }
       >
@@ -438,6 +444,30 @@ export function StyleGuardDialog({
               </button>
             ))}
           </div>
+        </div>
+
+        {/* Genre-specific de-AI voice preset */}
+        <div className="style-guard-section">
+          <div className="style-section-head">
+            <label>题材语感预设（按题材校准防出戏规则与去 AI 味侧重点）</label>
+          </div>
+          <div className="genre-preset-grid">
+            {GENRE_STYLE_PRESETS.map((preset) => (
+              <button
+                key={preset.id}
+                type="button"
+                className={`genre-preset-chip ${activeGenrePreset === preset.id ? 'active' : ''}`}
+                onClick={() => setDraft((p) => ({ ...p, genrePreset: preset.id }))}
+                title={preset.desc}
+              >
+                <strong>{preset.label}</strong>
+                <span>{preset.desc}</span>
+              </button>
+            ))}
+          </div>
+          {activeGenreMeta.guidance && (
+            <p className="genre-preset-preview">{activeGenreMeta.guidance}</p>
+          )}
         </div>
 
         {/* Inspectable & toggleable underlying core writing constraints */}
